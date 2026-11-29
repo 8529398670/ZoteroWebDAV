@@ -30,6 +30,13 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Tag: "Account",
 		Errors: []int{ 400 , 401 , 403 },
 	} , handlers.cancelMyLoginLink , handlers.Guard.RequireLogin )
+	apidoc.Mount( app , "POST" , "/api/account/pin" , apidoc.Op{
+		Summary: "Set or clear your PIN",
+		Tag: "Account",
+		Access: apidoc.SessionOnly,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.setPin , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
 	apidoc.Mount( app , "POST" , "/api/account/rename" , apidoc.Op{
 		Summary: "Rename your account",
 		Description: "Change your own display name (1-80 characters). expect, when given, is the name you think it has now; if someone changed it meanwhile the rename is refused with the current name, so nothing is overwritten unseen.",
@@ -105,6 +112,70 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "two_factor",
 		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
 	} , handlers.startTwoFactor , handlers.featureGuards()[ "two_factor" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "GET" , "/api/admin/invite-links" , apidoc.Op{
+		Summary: "List invite links",
+		Description: "Group invite links, a page at a time: label, places used and left, expiry, and whether each still works. The links themselves are never shown again after creation. next is the offset of the following page, or null on the last one.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.listInviteLinks , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links" , apidoc.Op{
+		Summary: "Create an invite link",
+		Description: "One link for a group: each person who opens it joins as a new account with role (user, the default, or viewer), up to max_uses people, for days days.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Status: 201,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.createInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links/{link_id}/delete" , apidoc.Op{
+		Summary: "Delete an invite link",
+		Description: "Take an invite link off the list and stop it working. The accounts it made stay.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.deleteInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links/{link_id}/limits" , apidoc.Op{
+		Summary: "Change an invite link's places and expiry",
+		Description: "Set how many people the link may take in (never fewer than have joined) and, when days is given, a new expiry counted from now. The link then counts as this key's: revoking the key switches it off.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.setInviteLinkLimits , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links/{link_id}/rename" , apidoc.Op{
+		Summary: "Rename an invite link",
+		Description: "Change the label people see on an invite link's join page (1-80 characters). expect, when given, is the label you think it has now.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.renameInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links/{link_id}/restore" , apidoc.Op{
+		Summary: "Undo deleting an invite link",
+		Description: "Bring back an invite link deleted in the last few minutes, working as before. The link then counts as this key's: revoking the key switches it off.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.restoreInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links/{link_id}/revoke" , apidoc.Op{
+		Summary: "Switch off an invite link",
+		Description: "Stop an invite link from letting anyone else join or sign in through it. Accounts it already made keep working. Cannot be switched back on.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.revokeInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/invite-links/{link_id}/switch-on" , apidoc.Op{
+		Summary: "Switch an invite link back on",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.switchOnInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "GET" , "/api/admin/keys" , apidoc.Op{
 		Summary: "Every key in the app",
 		Tag: "API keys",
@@ -341,6 +412,42 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		BulkOf: "POST /api/account/sessions/{session_id}/revoke",
 		Errors: []int{ 400 , 401 , 403 },
 	} , handlers.revokeMySession , handlers.Guard.RequireLogin )
+	apidoc.MountBulk( app , "/api/bulk/admin/invite-links/delete" , "POST /api/admin/invite-links/{link_id}/delete" , apidoc.Op{
+		Summary: "Delete an invite link, for many at once",
+		Description: "Runs POST /api/admin/invite-links/{link_id}/delete once per item: items holds each one's id and fields, shared the fields they have in common (an item's own win). Each runs as that route would, in order, and one failing does not stop the rest; the reply says how each went. At most 100 items.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		BulkOf: "POST /api/admin/invite-links/{link_id}/delete",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.deleteInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.MountBulk( app , "/api/bulk/admin/invite-links/restore" , "POST /api/admin/invite-links/{link_id}/restore" , apidoc.Op{
+		Summary: "Undo deleting an invite link, for many at once",
+		Description: "Runs POST /api/admin/invite-links/{link_id}/restore once per item: items holds each one's id and fields, shared the fields they have in common (an item's own win). Each runs as that route would, in order, and one failing does not stop the rest; the reply says how each went. At most 100 items.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		BulkOf: "POST /api/admin/invite-links/{link_id}/restore",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.restoreInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.MountBulk( app , "/api/bulk/admin/invite-links/revoke" , "POST /api/admin/invite-links/{link_id}/revoke" , apidoc.Op{
+		Summary: "Switch off an invite link, for many at once",
+		Description: "Runs POST /api/admin/invite-links/{link_id}/revoke once per item: items holds each one's id and fields, shared the fields they have in common (an item's own win). Each runs as that route would, in order, and one failing does not stop the rest; the reply says how each went. At most 100 items.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		BulkOf: "POST /api/admin/invite-links/{link_id}/revoke",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.revokeInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
+	apidoc.MountBulk( app , "/api/bulk/admin/invite-links/switch-on" , "POST /api/admin/invite-links/{link_id}/switch-on" , apidoc.Op{
+		Summary: "Switch an invite link back on, for many at once",
+		Description: "Runs POST /api/admin/invite-links/{link_id}/switch-on once per item: items holds each one's id and fields, shared the fields they have in common (an item's own win). Each runs as that route would, in order, and one failing does not stop the rest; the reply says how each went. At most 100 items.",
+		Tag: "Invite links",
+		Role: apidoc.Admin,
+		Feature: "invite_links",
+		BulkOf: "POST /api/admin/invite-links/{link_id}/switch-on",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.switchOnInviteLink , handlers.featureGuards()[ "invite_links" ] , handlers.Guard.RequireAdmin )
 	apidoc.MountBulk( app , "/api/bulk/admin/users/cancel-login-link" , "POST /api/admin/users/{user_id}/cancel-login-link" , apidoc.Op{
 		Summary: "Stop an account's login link working, for many at once",
 		Description: "Runs POST /api/admin/users/{user_id}/cancel-login-link once per item: items holds each one's id and fields, shared the fields they have in common (an item's own win). Each runs as that route would, in order, and one failing does not stop the rest; the reply says how each went. At most 100 items.",
@@ -436,6 +543,35 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Tag: "Monitoring",
 		Access: apidoc.Public,
 	} , handlers.getHealth )
+	apidoc.Mount( app , "POST" , "/api/join/claim" , apidoc.Op{
+		Summary: "Sign in as an existing account",
+		Tag: "Invite links",
+		Access: apidoc.Public,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.joinClaim , handlers.featureGuards()[ "invite_links" ] , sameOrigin( joinElsewhere ) )
+	apidoc.Mount( app , "POST" , "/api/join/create" , apidoc.Op{
+		Summary: "Join as a new account",
+		Tag: "Invite links",
+		Access: apidoc.Public,
+		Feature: "invite_links",
+		Status: 201,
+		Errors: []int{ 400 , 403 , 404 , 409 },
+	} , handlers.joinCreate , handlers.featureGuards()[ "invite_links" ] , sameOrigin( joinElsewhere ) )
+	apidoc.Mount( app , "POST" , "/api/join/info" , apidoc.Op{
+		Summary: "What an invite link is",
+		Tag: "Invite links",
+		Access: apidoc.Public,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.joinInfo , handlers.featureGuards()[ "invite_links" ] , sameOrigin( joinElsewhere ) )
+	apidoc.Mount( app , "POST" , "/api/join/match" , apidoc.Op{
+		Summary: "Accounts matching a name",
+		Tag: "Invite links",
+		Access: apidoc.Public,
+		Feature: "invite_links",
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.joinMatch , handlers.featureGuards()[ "invite_links" ] , sameOrigin( joinElsewhere ) )
 	apidoc.Mount( app , "GET" , "/api/keys" , apidoc.Op{
 		Summary: "Your API keys",
 		Tag: "API keys",

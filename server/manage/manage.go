@@ -59,6 +59,8 @@ Usage:
   portal-connect  [-name ProjectPortal] [-days 365]   ProjectPortal's own account and admin key
   revoke-key      -key-id abc123     kill one API key now, keep its record
   delete-key      -key-id abc123     kill one API key now and remove its record
+  create-invite   -user-id 1 -label "Book club" [-uses 10] [-days 30]
+                                     one link a group can join through
   backup          [-out path] [-include-key] [-include-dav]
                                      one file with the database, config.yaml and
                                      storage, safe while the server runs
@@ -138,6 +140,7 @@ type backend interface {
 	PortalConnect( name string , days int ) ( key control.APIKeyResponse , err error )
 	RevokeAPIKey( key_id string ) ( key control.APIKeyResponse , err error )
 	DeleteAPIKey( key_id string ) ( key control.APIKeyResponse , err error )
+	CreateInviteLink( user_id uint64 , label string , max_uses int , days int ) ( link control.InviteLinkResponse , err error )
 	Backup( options backup.Options ) ( result backup.Result , err error )
 	ListDAV() ( accounts []control.DAVAccountResponse , err error )
 	SetDAVName( user_id uint64 , name string ) ( account control.DAVAccountResponse , err error )
@@ -243,6 +246,8 @@ func Run( arguments []string ) ( err error ) {
 		err = commandRevokeKey( back , rest )
 	case "delete-key":
 		err = commandDeleteKey( back , rest )
+	case "create-invite":
+		err = commandCreateInvite( back , cfg , rest )
 	case "backup":
 		err = commandBackup( back , rest )
 	case "dav-list":
@@ -392,6 +397,10 @@ func ( b *controlBackend ) RevokeAPIKey( key_id string ) ( key control.APIKeyRes
 	return
 }
 
+func ( b *controlBackend ) CreateInviteLink( user_id uint64 , label string , max_uses int , days int ) ( link control.InviteLinkResponse , err error ) {
+	link , err = b.client.CreateInviteLink( user_id , label , max_uses , days )
+	return
+}
 
 func ( b *controlBackend ) Backup( options backup.Options ) ( result backup.Result , err error ) {
 	result , err = b.client.Backup( options )
@@ -659,6 +668,15 @@ func ( b *directBackend ) DeleteAPIKey( key_id string ) ( key control.APIKeyResp
 	return
 }
 
+func ( b *directBackend ) CreateInviteLink( user_id uint64 , label string , max_uses int , days int ) ( link control.InviteLinkResponse , err error ) {
+	credential , created , err := models.IssueInviteLinkAs( b.store , user_id , label , max_uses , days )
+	if errors.Is( err , db.ErrNotFound ) {
+		err = fmt.Errorf( "no user with id %d" , user_id )
+	}
+	if err != nil { return }
+	link = control.InviteLinkFromModel( created , credential )
+	return
+}
 
 func ( b *directBackend ) AnyAdminExists() ( result bool , err error ) {
 	result , err = models.AnyAdminExists( b.store )
@@ -1075,6 +1093,26 @@ func commandPortalConnect( back backend , cfg *config.Config , arguments []strin
 	return
 }
 
+// commandCreateInvite makes a link a whole group can join through, as the
+// admin -user-id: it stops working if that admin is disabled or demoted.
+func commandCreateInvite( back backend , cfg *config.Config , arguments []string ) ( err error ) {
+	set := flag.NewFlagSet( "create-invite" , flag.ExitOnError )
+	user_id := set.Uint64( "user-id" , 0 , "id of the admin the link is made as" )
+	label := set.String( "label" , "" , "what the link is for, e.g. \"Book club\"" )
+	uses := set.Int( "uses" , 10 , "how many people can join through it (1-1000)" )
+	days := set.Int( "days" , 30 , "days until it stops working (1-365)" )
+	set.Parse( arguments )
+
+	link , err := back.CreateInviteLink( *user_id , *label , *uses , *days )
+	if err != nil { return }
+
+	if cfg.InviteLinksEnabled == false {
+		fmt.Println( "note: auth.invite_links is off, so this link answers 404 until it is switched on" )
+	}
+	bootstrap.PrintInviteLink( cfg , fmt.Sprintf( "%q, %d places" , link.Label , link.MaxUses ) ,
+		link.Credential , link.ExpiresAt.Local().Format( "2006-01-02 15:04" ) )
+	return
+}
 
 func commandRevokeKey( back backend , arguments []string ) ( err error ) {
 	set := flag.NewFlagSet( "revoke-key" , flag.ExitOnError )

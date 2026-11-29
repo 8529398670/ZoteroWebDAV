@@ -101,6 +101,10 @@ const (
 var signInPaths = map[string]bool{
 	"/api/login":            true,
 	"/api/login/two-factor": true,
+	"/api/join/info":        true,
+	"/api/join/match":       true,
+	"/api/join/claim":       true,
+	"/api/join/create":      true,
 }
 
 

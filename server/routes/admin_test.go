@@ -93,15 +93,19 @@ func TestLosingAdminRightsAppliesAtOnce( t *testing.T ) {
 	second := secondAdmin( t , fixture )
 	owner := fixture.signIn( t , fixture.owner.ID )
 	admin := fixture.signIn( t , second.ID )
+	link_credential , _ , err := models.IssueInviteLink( fixture.store , "Club" , 5 , time.Hour , second.ID , "" )
+	if err != nil { t.Fatal( err ) }
 
 	if status , _ := send( t , owner , userPath( second , "role" ) , fiber.Map{ "role": "user" } ); status != fiber.StatusOK { t.Fatalf( "%d" , status ) }
 
 	// Still signed in, but as a user, and any link they made has stopped.
 	if status , reply := admin.do( t , http.MethodGet , "/api/me" , nil ); status != fiber.StatusOK || reply[ "role" ] != "user" { t.Fatalf( "%d %v" , status , reply ) }
 	if status , _ := admin.do( t , http.MethodGet , "/api/admin/users" , nil ); status != fiber.StatusForbidden { t.Fatalf( "%d" , status ) }
+	if _ , load_err := models.LoadInviteLink( fixture.store , link_credential ); load_err == nil { t.Fatal( "their link still works" ) }
 
 	// Made an admin again, the link is back, as the screen's question says.
 	if status , _ := send( t , owner , userPath( second , "role" ) , fiber.Map{ "role": "admin" } ); status != fiber.StatusOK { t.Fatalf( "%d" , status ) }
+	if _ , load_err := models.LoadInviteLink( fixture.store , link_credential ); load_err != nil { t.Fatal( load_err ) }
 }
 
 func TestWhoMayChangeWhoseRole( t *testing.T ) {

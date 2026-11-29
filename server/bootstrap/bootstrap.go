@@ -89,6 +89,21 @@ func PrintLoginLink( cfg *config.Config , label string , credential string , lin
 	fmt.Println( line )
 }
 
+// PrintInviteLink shows a new invite link once. Like a login link it is
+// stored only as a hash, so this is the only time it can be copied.
+func PrintInviteLink( cfg *config.Config , label string , credential string , expires string ) {
+	line := strings.Repeat( "-" , 72 )
+	fmt.Println( line )
+	fmt.Printf( "  INVITE LINK -- %s\n" , label )
+	fmt.Println( line )
+	fmt.Printf( "  %s/join/%s\n" , cfg.URL , credential )
+	fmt.Println( line )
+	fmt.Printf( "  Works until %s.\n" , expires )
+	linkNote( cfg )
+	fmt.Println( "  Anyone holding it can join, so share it only where you mean to." )
+	fmt.Println( "  It cannot be shown again; switch it off in the admin panel." )
+	fmt.Println( line )
+}
 
 // linkNote says where the address in a printed link came from, so a link
 // built from 127.0.0.1 is not mistaken for one other people can open.

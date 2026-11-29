@@ -27,10 +27,12 @@ type meReply struct {
 	Owner              bool                  `json:"owner" jsonschema_description:"Whether this is the owner's account: the same as is_owner, under portal contract v3's name."`
 	Kind               string                `json:"kind" jsonschema:"enum=person,enum=service" jsonschema_description:"person, or service for an account that only has API keys and is never signed into (ProjectPortal's own)."`
 	Maintenance        string                `json:"maintenance" jsonschema:"enum=none,enum=read_only,enum=full" jsonschema_extras:"x-feature=maintenance"`
+	HasPIN             bool                  `json:"has_pin" jsonschema_extras:"x-feature=invite_links"`
 	TwoFactor          bool                  `json:"two_factor" jsonschema_extras:"x-feature=two_factor"`
 	TwoFactorEnabled   bool                  `json:"two_factor_enabled" jsonschema_extras:"x-feature=two_factor"`
 	Auth               string                `json:"auth"`
 	APIKeysEnabled     bool                  `json:"api_keys_enabled" jsonschema_extras:"x-feature=api_keys"`
+	InviteLinksEnabled bool                  `json:"invite_links_enabled" jsonschema_description:"Whether invite links are on." jsonschema_extras:"x-feature=invite_links"`
 	LogsEnabled        bool                  `json:"logs_enabled" jsonschema_extras:"x-feature=logs"`
 	LogsUIClicks       bool                  `json:"logs_ui_clicks" jsonschema_extras:"x-feature=logs"`
 	CSRFToken          string                `json:"csrf_token,omitempty" jsonschema_description:"Browser sessions only."`
@@ -129,10 +131,12 @@ func ( handlers *Handlers ) getMe( c fiber.Ctx , in *apidoc.None ) ( reply *meRe
 		ThemesBuiltIns:     themes_builtins,
 		ThemeID:            user.ThemeID,
 		LibraryOpen:        user.LibraryOpenMode(),
+		HasPIN:             user.HasPin(),
 		TwoFactor:          user.TwoFactorOn(),
 		TwoFactorEnabled:   cfg.TwoFactorEnabled,
 		Auth:               actor.Method(),
 		APIKeysEnabled:     cfg.APIKeysEnabled,
+		InviteLinksEnabled: handlers.inviteLinksOn(),
 		// Whether track.js sends anything, and whether it sends clicks.
 		LogsEnabled:        handlers.Logs.Enabled(),
 		LogsUIClicks:       handlers.Logs.Enabled() && cfg.Logs.UIClicks,
@@ -170,6 +174,7 @@ func ( handlers *Handlers ) capabilities() ( result []string ) {
 	result = append( result , "viewer_role" )
 	result = append( result , "account_expiry" )
 	if keys { result = append( result , "key_minting" ) }
+	if handlers.inviteLinksOn() { result = append( result , "invite_links" ) }
 	if keys { result = append( result , "key_sign_in" ) }
 	if keys { result = append( result , "service_accounts" ) }
 	if keys { result = append( result , "key_grants" ) }
@@ -225,6 +230,39 @@ func ( handlers *Handlers ) renameAccount( c fiber.Ctx , in *renameAccountReques
 	return
 }
 
+type pinRequest struct {
+	Pin string `json:"pin"`
+}
+
+type pinReply struct {
+	Ok     bool `json:"ok"`
+	HasPIN bool `json:"has_pin"`
+}
+
+// setPin sets, or with an empty pin clears, the PIN asked for when this
+// account signs back in through an invite link (see models/pin.go).
+//
+// @route("POST /api/account/pin", summary="Set or clear your PIN",
+//     tag="Account", access=SESSION_ONLY, feature="invite_links",
+// )
+func ( handlers *Handlers ) setPin( c fiber.Ctx , in *pinRequest ) ( reply *pinReply , err error ) {
+	if refused := keyBornRefusal( c ); refused != nil {
+		err = refused
+		return
+	}
+	set_err := models.SetUserPin( handlers.Store , security.UserFrom( c ).ID , in.Pin )
+	if errors.Is( set_err , models.ErrBadPin ) {
+		err = refuse( fiber.StatusBadRequest , "bad_pin" )
+		return
+	}
+	if set_err != nil {
+		err = set_err
+		return
+	}
+	handlers.audit( c , logs.KindAuth , "pin changed" , fiber.Map{ "has_pin": in.Pin != "" } )
+	reply = &pinReply{ Ok: true , HasPIN: in.Pin != "" }
+	return
+}
 
 // createMyLoginLink mints a login link for the caller's own account: the way
 // to sign in on another device without asking an admin. Once by default, or

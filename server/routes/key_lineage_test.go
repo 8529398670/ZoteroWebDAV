@@ -81,6 +81,7 @@ func TestAKeyBornSessionLeavesNothingBehind( t *testing.T ) {
 		t.Fatalf( "rotating another key from a key's session: %d %v" , status , reply )
 	}
 	if status , reply = send( t , borrowed , "/api/account/two-factor/start" , fiber.Map{} ); status != fiber.StatusForbidden { t.Fatalf( "two-factor from a key's session: %d %v" , status , reply ) }
+	if status , reply = send( t , borrowed , "/api/account/pin" , fiber.Map{ "pin": "482913" } ); status != fiber.StatusForbidden { t.Fatalf( "pin from a key's session: %d %v" , status , reply ) }
 
 	// The owner's own session still does all of it.
 	if status , reply = send( t , owner , "/api/keys/" + other.ID + "/rotate" , fiber.Map{} ); status != fiber.StatusOK { t.Fatalf( "owner rotating: %d %v" , status , reply ) }

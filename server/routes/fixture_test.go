@@ -48,6 +48,7 @@ func newAuthFixture( t *testing.T ) ( fixture *authFixture ) {
 		CookieName:       "session",
 		APIKeysEnabled:   true,
 		TwoFactorEnabled: true,
+		InviteLinksEnabled: true,
 		SessionTTL:       time.Hour,
 	}
 	store , err := db.Open( cfg )

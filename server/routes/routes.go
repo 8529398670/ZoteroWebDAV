@@ -42,6 +42,7 @@ type Handlers struct {
 	Guard    *security.Guard
 	Language *language.Language
 	Static   *static.Server
+	Pins     *models.AttemptGuard[ uint64 ]
 	// Codes counts wrong two-factor codes per account, wherever they are
 	// typed. Six digits with a window of three steps would otherwise fall to
 	// a patient guesser.
@@ -87,6 +88,7 @@ func New( store *db.Store , settings *config.Holder , guard *security.Guard , la
 		Guard:    guard,
 		Language: lang,
 		Static:   static_server,
+		Pins:     models.NewAttemptGuard[ uint64 ]( models.AttemptMaxFailures ),
 		Codes:    models.NewAttemptGuard[ uint64 ]( models.AttemptMaxFailures ),
 		Version:  version,
 	}
@@ -145,6 +147,7 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// a page; the link is spent by the POST that page sends when the person
 	// confirms. See auth.go and join.go.
 	app.Get( "/login/*" , handlers.ShowLoginPage )
+	app.Get( "/join/*" , handlers.ShowJoinPage )
 	// The readable API and MCP references, for an app with no app.repo to
 	// link to (api_docs_md.go).
 	app.Get( "/docs/*" , handlers.ShowDocsPage )
@@ -177,6 +180,7 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 // this map's keys.
 func ( handlers *Handlers ) featureGuards() ( guards map[string]fiber.Handler ) {
 	guards = map[string]fiber.Handler{
+		"invite_links": handlers.RequireInviteLinks,
 		"two_factor":   handlers.RequireTwoFactor,
 		"api_keys":     handlers.RequireAPIKeys,
 		"logs":         handlers.RequireLogs,

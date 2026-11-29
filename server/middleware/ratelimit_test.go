@@ -64,6 +64,7 @@ func TestTheBudgetsAreSeparate( t *testing.T ) {
 		if code := status( t , app , http.MethodPost , "/api/login" ); code != 200 { t.Fatalf( "sign-in %d: %d" , count , code ) }
 	}
 	if code := status( t , app , http.MethodPost , "/api/login" ); code != 429 { t.Fatalf( "past the sign-in budget: %d" , code ) }
+	if code := status( t , app , http.MethodPost , "/api/join/claim" ); code != 429 { t.Fatalf( "joining shares it: %d" , code ) }
 	if code := status( t , app , http.MethodGet , "/api/me" ); code != 200 { t.Fatalf( "the general budget was spent by sign-in: %d" , code ) }
 }
 

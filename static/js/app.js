@@ -48,6 +48,10 @@ const App = {
       this.renderLoginConfirm( me );
       return;
     }
+    if ( Join.credential() !== "" ) {
+      await Join.init( me );
+      return;
+    }
     if ( !me.authenticated ) {
       this.renderSignedOut();
       return;
@@ -183,6 +187,7 @@ const App = {
     // Each screen owns its own file and its own init(). This is the one line
     // that knows the API keys card and screen exist.
     Track.init( me );
+    Pin.init( me );
     TwoFactor.init( me );
     Fresh.init( me );
     Live.init( me );
@@ -207,6 +212,7 @@ const App = {
       // checks is_owner.
       loading.push( this.refreshUsers() );
       loading.push( WebDAVAdmin.init( me ) );
+      loading.push( Invites.init( me ) );
       loading.push( Logs.init( me ) );
       loading.push( Jobs.init( me ) );
       loading.push( Settings.init( me ) );
@@ -364,6 +370,7 @@ const App = {
   async refreshAfterUserChange() {
     await App.refreshUsers();
     if ( App.currentUser.api_keys_enabled ) await Keys.refreshAll();
+    if ( App.currentUser.invite_links_enabled !== false ) await Invites.refresh();
   },
 
   // A viewer may read and change nothing (the server answers 403 view_only).

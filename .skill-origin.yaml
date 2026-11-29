@@ -6,6 +6,6 @@ project_name: "ZoteroWebDAV"
 slug: zoterowebdav
 module_path: zoterowebdav
 port: 35785
-features: [api_keys, two_factor, backups]
+features: [api_keys, two_factor, backups, invite_links]
 tests: false
-pruned: [files, invite_links, mcp, metrics, passwords, webhooks]
+pruned: [files, mcp, metrics, passwords, webhooks]

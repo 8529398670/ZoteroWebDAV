@@ -74,6 +74,10 @@ type User struct {
 	// links for the owner (portal contract owner_sign_in, see portal.go).
 	// Only the owner turns it on or off.
 	SignsInOwner bool `json:"signs_in_owner,omitempty"`
+	// PinHash is the optional PIN asked for when someone signs back in
+	// through an invite link. It is not a password: nothing else checks it.
+	// See pin.go.
+	PinHash string `json:"pin_hash,omitempty"`
 	// TOTP secrets are encrypted here as well as with the record, because
 	// server.encrypt_at_rest can be off and a secret cannot be hashed. See
 	// two_factor.go.

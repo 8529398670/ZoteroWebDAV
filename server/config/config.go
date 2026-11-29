@@ -153,6 +153,7 @@ type AuthSection struct {
 	APIKeys              bool `yaml:"api_keys"`
 	APIKeyTTLSeconds     int  `yaml:"api_key_ttl_seconds"`
 	TwoFactor            bool `yaml:"two_factor"`
+	InviteLinks          bool `yaml:"invite_links"`
 }
 
 type LogsSection struct {
@@ -331,6 +332,9 @@ type Config struct {
 	// TwoFactorEnabled decides whether 2FA is offered and asked for. Off keeps
 	// the secrets, the same way.
 	TwoFactorEnabled bool
+	// InviteLinksEnabled decides whether /join and every invite route answer,
+	// and whether a PIN can be set. Off keeps the links and PINs, the same way.
+	InviteLinksEnabled bool
 
 	// APIKeyTTL is how long a new key lasts when the request does not say.
 	// The default is bounded so that a forgotten key eventually stops being
@@ -1190,6 +1194,7 @@ func build( file *File , path string , paths Paths , secret_key string ) ( cfg *
 
 		APIKeysEnabled: file.Auth.APIKeys,
 		TwoFactorEnabled: file.Auth.TwoFactor,
+		InviteLinksEnabled: file.Auth.InviteLinks,
 		APIKeyTTL:      seconds( file.Auth.APIKeyTTLSeconds ),
 		Maintenance:    file.Server.Maintenance,
 		Announcement:   file.Server.Announcement,
