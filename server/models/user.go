@@ -70,6 +70,10 @@ type User struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// Kind is KindPerson or KindService; empty is a person.
 	Kind string `json:"kind,omitempty"`
+	// SignsInOwner is a service account the owner lets make one-time login
+	// links for the owner (portal contract owner_sign_in, see portal.go).
+	// Only the owner turns it on or off.
+	SignsInOwner bool `json:"signs_in_owner,omitempty"`
 	// TOTP secrets are encrypted here as well as with the record, because
 	// server.encrypt_at_rest can be off and a secret cannot be hashed. See
 	// two_factor.go.

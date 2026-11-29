@@ -121,3 +121,61 @@ func DisconnectPortal( store *db.Store , actor_id uint64 , user_id uint64 ) ( re
 	}
 	return
 }
+
+// ErrOwnerSignInOff is the refusal for a service account asking for the
+// owner's login link when the owner has not let it.
+var ErrOwnerSignInOff = errors.New( "the owner has not let this account sign them in: on the owner's API keys screen, switch on \"Sign me in from ProjectPortal\"" )
+
+// SetPortalSignsInOwner lets the service account user_id make one-time login
+// links for the owner (on), or stops it. Only the owner may (ErrOwnerRequired);
+// actor 0 is a shell. ErrNotService for an account that is not one.
+func SetPortalSignsInOwner( store *db.Store , actor_id uint64 , user_id uint64 , on bool ) ( err error ) {
+	err = store.Write( func( tx *db.Tx ) ( tx_err error ) {
+		owner_id , tx_err := ownerIDTx( tx )
+		if tx_err != nil { return }
+		if owner_id == 0 || ( actor_id != 0 && actor_id != owner_id ) {
+			tx_err = ErrOwnerRequired
+			return
+		}
+		user := &User{}
+		if tx_err = tx.Get( db.BucketUsers , encryption.Uint64ToBytes( user_id ) , user ); tx_err != nil { return }
+		if user.IsService() == false {
+			tx_err = ErrNotService
+			return
+		}
+		user.SignsInOwner = on
+		tx_err = tx.Put( db.BucketUsers , encryption.Uint64ToBytes( user_id ) , user )
+		return
+	} )
+	return
+}
+
+// IssuePortalOwnerLink is the owner's one-time login link, 15 minutes, made
+// for the service account service_id through its key minted_by_key, so
+// revoking that key voids the link and signs out what it signed in. The
+// owner must have let that account (SignsInOwner): ErrOwnerSignInOff
+// otherwise, and ErrNotService for an account that is not one. Two-factor
+// sign-in, when on, still asks the owner for a code.
+func IssuePortalOwnerLink( store *db.Store , service_id uint64 , minted_by_key string ) ( credential string , info LoginLinkInfo , owner_id uint64 , err error ) {
+	service , err := GetUser( store , service_id )
+	if err != nil { return }
+	if service.IsService() == false {
+		err = ErrNotService
+		return
+	}
+	if service.SignsInOwner == false || service.Disabled() {
+		err = ErrOwnerSignInOff
+		return
+	}
+	if owner_id , err = OwnerID( store ); err != nil { return }
+	if owner_id == 0 {
+		err = ErrOwnerSignInOff
+		return
+	}
+	options := OnceLink( KeyLoginLinkTTL )
+	options.MintedByKey = minted_by_key
+	// Actor 0: the owner allowed this, so the ladder (nobody acts on the
+	// owner) does not apply, as it does not for a shell.
+	credential , info , err = IssueLoginLink( store , owner_id , options )
+	return
+}
