@@ -73,6 +73,13 @@ func New( fsys fs.FS ) ( server *Server , err error ) {
 	return
 }
 
+// FS is the files being served, for what is made from them (server/brand
+// reads an app's own static/icon.png).
+func ( server *Server ) FS() ( result fs.FS ) {
+	result = server.fsys
+	return
+}
+
 func plainNotFound( c fiber.Ctx ) ( err error ) {
 	err = c.Status( fiber.StatusNotFound ).SendString( "Not found" )
 	return

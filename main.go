@@ -19,6 +19,7 @@ import (
 	embed "embed"
 	fmt "fmt"
 	fs "io/fs"
+	io "io"
 	log "log"
 	os "os"
 	signal "os/signal"
@@ -149,17 +150,29 @@ func main() {
 				version , commit , buildDate , runtime.GOOS , runtime.GOARCH , runtime.Version() )
 			return
 		case "-h" , "--help" , "help":
-			fmt.Printf( "ZoteroWebDAV %s\n\nUsage:\n  zoterowebdav                 run the web server\n  zoterowebdav manage <cmd>    account administration\n  zoterowebdav config <cmd>    create, check, or read config.yaml\n  zoterowebdav health          exit 0 if the local server answers\n  zoterowebdav version         build information\n\n" , version )
-			manage.Usage()
-			fmt.Println( "" )
-			config.CommandUsage()
+			printUsage( os.Stdout )
 			return
+		default:
+			// Like `python -m app`: a mistyped command must not start the
+			// server, which would sit there looking as if it had worked.
+			printUsage( os.Stderr )
+			fmt.Fprintf( os.Stderr , "error: unknown command %q\n" , os.Args[ 1 ] )
+			os.Exit( 1 )
 		}
 	}
 
 	if err := run(); err != nil {
 		log.Fatalf( "[fatal] %v" , err )
 	}
+}
+
+// printUsage lists every command the binary takes: its own, then manage's and
+// config's.
+func printUsage( out io.Writer ) {
+	fmt.Fprintf( out , "ZoteroWebDAV %s\n\nUsage:\n  zoterowebdav                 run the web server\n  zoterowebdav manage <cmd>    account administration\n  zoterowebdav config <cmd>    create, check, or read config.yaml\n  zoterowebdav health          exit 0 if the local server answers\n  zoterowebdav version         build information\n\n" , version )
+	fmt.Fprint( out , manage.UsageText() )
+	fmt.Fprintln( out , "" )
+	fmt.Fprint( out , config.CommandUsageText() )
 }
 
 func run() ( err error ) {
@@ -291,7 +304,7 @@ func run() ( err error ) {
 		TrustProxyConfig:   fiber.TrustProxyConfig{ Proxies: cfg.TrustedProxies },
 		EnableIPValidation: true,
 		ProxyHeader:        proxyHeader( cfg ),
-		ErrorHandler:       middleware.NewErrorHandler( error_pages ),
+		ErrorHandler:       middleware.NewErrorHandler( error_pages , settings ),
 	} )
 
 	// RequestID and Metrics come first, outside Recover: a panic still has to

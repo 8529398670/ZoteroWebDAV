@@ -207,7 +207,7 @@ var errorMeanings = map[int]string{
 // ErrorReply is the body of every error.
 type ErrorReply struct {
 	Error     string `json:"error"`
-	Code      string `json:"code,omitempty" jsonschema:"enum=not_authenticated,enum=not_admin,enum=view_only,enum=session_only,enum=owner_required,enum=owner_protected,enum=key_minting_off,enum=service_account,enum=not_found,enum=invalid,enum=conflict,enum=rate_limited,enum=forbidden" jsonschema_description:"On a 4xx: why, for a program to branch on (error is for a person). The list is closed."`
+	Code      string `json:"code,omitempty" jsonschema:"enum=not_authenticated,enum=not_admin,enum=view_only,enum=session_only,enum=owner_required,enum=owner_protected,enum=key_minting_off,enum=service_account,enum=not_found,enum=invalid,enum=conflict,enum=rate_limited,enum=forbidden,enum=maintenance" jsonschema_description:"On a 4xx: why, for a program to branch on (error is for a person). The list is closed."`
 	Field     string `json:"field,omitempty" jsonschema_description:"On a 400 about one field: its name."`
 	RequestID string `json:"request_id,omitempty" jsonschema_description:"On a 5xx: the reference that finds this failure in the log."`
 }
@@ -216,6 +216,7 @@ func ( ErrorReply ) APIName() ( name string ) { name = "Error"; return }
 
 // MaintenanceReply is the body of a 503 in maintenance mode.
 type MaintenanceReply struct {
+	Code        string `json:"code" jsonschema:"enum=maintenance"`
 	Error       string `json:"error"`
 	Maintenance string `json:"maintenance" jsonschema:"enum=read_only,enum=full"`
 }

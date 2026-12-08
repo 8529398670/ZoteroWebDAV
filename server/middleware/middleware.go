@@ -14,7 +14,6 @@ import (
 	time "time"
 
 	fiber "github.com/gofiber/fiber/v3"
-	helmet "github.com/gofiber/fiber/v3/middleware/helmet"
 	limiter "github.com/gofiber/fiber/v3/middleware/limiter"
 	recoverer "github.com/gofiber/fiber/v3/middleware/recover"
 
@@ -33,58 +32,69 @@ const robotsPolicy = "noindex, nofollow"
 // not to loosen the policy.
 //
 // server.secure_cookies decides HSTS and can change while the server runs,
-// so both variants are built here and the current setting picks one per
-// request.
+// so the setting is read per request.
 func SecurityHeaders( settings *config.Holder ) ( handler fiber.Handler ) {
-	secure , plain := securityHeaders( true ) , securityHeaders( false )
 	handler = func( c fiber.Ctx ) ( err error ) {
-		// helmet has no field for this one. Every app built from this template
-		// is private, and robots.txt only asks: this covers a crawler that
-		// reaches a page anyway.
-		c.Set( fiber.HeaderXRobotsTag , robotsPolicy )
-		if settings.Get().SecureCookies {
-			err = secure( c )
-			return
-		}
-		err = plain( c )
+		setSecurityHeaders( c , settings.Get().SecureCookies )
+		err = c.Next()
 		return
 	}
 	return
 }
 
-func securityHeaders( secure_cookies bool ) ( handler fiber.Handler ) {
-	content_security_policy := "default-src 'self'; " +
-		"script-src 'self'; " +
-		"style-src 'self'; " +
-		"img-src 'self' data:; " +
-		"font-src 'self'; " +
-		"connect-src 'self'; " +
-		"object-src 'none'; " +
-		"base-uri 'self'; " +
-		"form-action 'self'; " +
-		"frame-ancestors 'none'"
+// contentSecurityPolicy allows this origin only.
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self'; " +
+	"img-src 'self' data:; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'self'; " +
+	"form-action 'self'; " +
+	"frame-ancestors 'none'"
 
-	hsts_max_age := 0
+// hstsPolicy is two years, subdomains included.
+const hstsPolicy = "max-age=63072000; includeSubDomains"
+
+// securityHeaderList is every header sent on every answer, the same list
+// python-webserver sends. It is a plain list rather than fiber's helmet so the
+// error handler can put the same headers on an answer no middleware saw (a
+// body over the limit), and because helmet sends HSTS only on a request it
+// sees as HTTPS, which behind a proxy that ends TLS (Cloudflare Tunnel) is
+// never.
+var securityHeaderList = [][ 2 ]string{
+	{ fiber.HeaderContentSecurityPolicy , contentSecurityPolicy },
+	{ fiber.HeaderXFrameOptions , "DENY" },
+	{ fiber.HeaderXContentTypeOptions , "nosniff" },
+	{ fiber.HeaderReferrerPolicy , "same-origin" },
+	{ fiber.HeaderPermissionsPolicy , "geolocation=(), microphone=(), camera=(), payment=(), usb=()" },
+	{ "Cross-Origin-Opener-Policy" , "same-origin" },
+	{ "Cross-Origin-Resource-Policy" , "same-origin" },
+	{ "Cross-Origin-Embedder-Policy" , "require-corp" },
+	{ "Origin-Agent-Cluster" , "?1" },
+	{ "X-DNS-Prefetch-Control" , "off" },
+	{ "X-Download-Options" , "noopen" },
+	{ "X-Permitted-Cross-Domain-Policies" , "none" },
+	{ fiber.HeaderXXSSProtection , "0" },
+	// Every app built from this template is private, and robots.txt only
+	// asks: this covers a crawler that reaches a page anyway.
+	{ fiber.HeaderXRobotsTag , robotsPolicy },
+}
+
+// setSecurityHeaders puts the headers on an answer. A route that needs a
+// stricter value (the login page's Referrer-Policy: no-referrer) sets its own
+// afterwards, which replaces this one.
+func setSecurityHeaders( c fiber.Ctx , secure_cookies bool ) {
+	for _ , header := range securityHeaderList {
+		c.Set( header[ 0 ] , header[ 1 ] )
+	}
 	if secure_cookies {
 		// Only claim HTTPS-only when the deployment actually is. Sending HSTS
 		// from a local http:// run would pin the browser to https for
 		// localhost and break every other project on that port.
-		hsts_max_age = 63072000
+		c.Set( fiber.HeaderStrictTransportSecurity , hstsPolicy )
 	}
-
-	handler = helmet.New( helmet.Config{
-		ContentSecurityPolicy:     content_security_policy,
-		XFrameOptions:             "DENY",
-		ContentTypeNosniff:        "nosniff",
-		ReferrerPolicy:            "same-origin",
-		PermissionPolicy:          "geolocation=(), microphone=(), camera=(), payment=(), usb=()",
-		CrossOriginOpenerPolicy:   "same-origin",
-		CrossOriginResourcePolicy: "same-origin",
-		XDNSPrefetchControl:       "off",
-		HSTSMaxAge:                hsts_max_age,
-		HSTSExcludeSubdomains:     false,
-	} )
-	return
 }
 
 // rateBudget is which limit a request counts against.

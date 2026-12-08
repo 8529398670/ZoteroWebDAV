@@ -163,6 +163,7 @@ type apiKeyRow struct {
 	MaySignIn     bool      `json:"may_sign_in" jsonschema_description:"Whether this key may make a login link for its own account."`
 	MayMintKeys   bool      `json:"may_mint_keys" jsonschema_description:"Whether this key may make keys for other accounts. Only the owner switches it on."`
 	MintedByKey   string    `json:"minted_by_key" jsonschema_description:"The key that made this one, or empty. Revoking that key revokes this one."`
+	AgentKey      bool      `json:"agent_key" jsonschema_description:"A short-lived key another key made for itself (POST /api/keys/self/mint), usually an agent on MCP."`
 }
 
 func ( apiKeyRow ) APIName() ( name string ) { name = "APIKey"; return }
@@ -182,6 +183,7 @@ func newAPIKeyRow( key *models.APIKey , display_name string ) ( row apiKeyRow ) 
 		MaySignIn:   key.MaySignIn,
 		MayMintKeys: key.MayMintKeys,
 		MintedByKey: key.MintedByKey,
+		AgentKey:    key.AgentKey,
 	}
 	if key.ExpiresAt != nil { row.ExpiresAt = *key.ExpiresAt }
 	if key.LastUsedAt != nil { row.LastUsedAt = *key.LastUsedAt }
@@ -522,6 +524,9 @@ func ( handlers *Handlers ) setMyAPIKeySignIn( c fiber.Ctx , in *apiKeySignInReq
 		return
 	case errors.Is( set_err , models.ErrAPIKeyMinted ):
 		err = refuse( fiber.StatusBadRequest , set_err.Error() )
+		return
+	case errors.Is( set_err , models.ErrServiceAccount ):
+		err = serviceAccountRefusal()
 		return
 	case set_err != nil:
 		err = set_err
@@ -912,5 +917,115 @@ func ( handlers *Handlers ) rotateMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( repl
 	}
 	handlers.audit( c , logs.KindAuth , "api key rotated" , fiber.Map{ "key_id": key.ID } )
 	reply = &rotatedKeyReply{ Credential: credential }
+	return
+}
+
+// mintAgentKeyRequest is what POST /api/keys/self/mint takes. Every field is
+// optional: an agent that just wants a key asks with {}.
+type mintAgentKeyRequest struct {
+	Name             string `json:"name,omitempty" jsonschema:"maxLength=80" jsonschema_description:"A label for the key list. Default: Agent key." error:"name must be 1-80 characters"`
+	Role             string `json:"role,omitempty" jsonschema:"enum=admin,enum=user,enum=viewer" jsonschema_description:"Default: the calling key's role. May be lower, never higher." error:"role must be admin, user or viewer"`
+	ExpiresInMinutes *int   `json:"expires_in_minutes,omitempty" jsonschema:"minimum=1,maximum=1440" jsonschema_description:"1-1440 (24 hours). Default 60. Never later than the calling key's own expiry." error:"expires_in_minutes must be 1-1440"`
+}
+
+// agentKeyReply is the new key, its credential, and what an agent needs to
+// use it without knowing anything else about this server.
+type agentKeyReply struct {
+	newAPIKeyReply
+	BaseURL   string `json:"base_url" jsonschema_description:"This server's address. Every route in the API reference is under it."`
+	APIDocURL string `json:"api_doc_url,omitempty" jsonschema_description:"The API reference as Markdown; read it with the same Authorization header." jsonschema_extras:"x-feature=openapi"`
+	RevokeURL string `json:"revoke_url" jsonschema_description:"POST here with the new key, body {}, to revoke it when the job is done."`
+	Usage     string `json:"usage"`
+}
+
+func ( agentKeyReply ) APIName() ( name string ) { name = "AgentKey"; return }
+
+// agentKeyName is the label an agent key gets when it asks for none.
+const agentKeyName = "Agent key"
+
+// mintAgentKey is a key making a short-lived key for itself (spec KEY-31): an
+// agent on MCP holds a key it cannot see, so this is how it gets one it can
+// use from a script or a VM for bulk work, or for a route with no tool. Rules
+// in models.MintAgentKey.
+//
+// @route("POST /api/keys/self/mint", summary="Make a short-lived key for an agent",
+//     tag="API keys", access=KEY_ONLY, feature="api_keys", status=201,
+//     description="Makes an agent key: acts as the same account as the calling key, an hour by default "
+//         "(expires_in_minutes, 1-1440, never past the calling key's expiry), with the calling key's role "
+//         "or a lower one. Use it to call this HTTP API directly, with Authorization: Bearer <credential>, "
+//         "for bulk work, large data or a route that has no MCP tool. It is revoked with the calling key, "
+//         "cannot make agent keys itself, and a key holds at most 5 live ones. Answers the key and its "
+//         "credential (shown only now), the server's base_url, the API reference's address and the "
+//         "address that revokes it.",
+// )
+func ( handlers *Handlers ) mintAgentKey( c fiber.Ctx , in *mintAgentKeyRequest ) ( reply *agentKeyReply , err error ) {
+	actor := security.ActorFrom( c )
+	name := strings.TrimSpace( in.Name )
+	if name == "" { name = agentKeyName }
+	if models.ValidAPIKeyName( name ) == false {
+		err = refuse( fiber.StatusBadRequest , "name must be 1-80 characters" , fiber.Map{ "field": "name" } )
+		return
+	}
+	role := actor.Role
+	if in.Role != "" {
+		if models.RoleRank( in.Role ) > models.RoleRank( actor.Role ) {
+			err = refuse( fiber.StatusBadRequest , "role cannot be above the calling key's ("+actor.Role+")" , fiber.Map{ "field": "role" } )
+			return
+		}
+		role = in.Role
+	}
+	ttl := models.AgentKeyDefaultTTL
+	if in.ExpiresInMinutes != nil {
+		ttl = time.Duration( *in.ExpiresInMinutes ) * time.Minute
+		if ttl < time.Minute || ttl > models.AgentKeyMaxTTL {
+			err = refuse( fiber.StatusBadRequest , "expires_in_minutes must be 1-1440" , fiber.Map{ "field": "expires_in_minutes" } )
+			return
+		}
+	}
+	credential , key , issue_err := models.MintAgentKey( handlers.Store , actor.APIKey , name , role , ttl )
+	switch {
+	case errors.Is( issue_err , models.ErrAgentKeyMints ):
+		err = refuse( fiber.StatusForbidden , issue_err.Error() ).coded( apidoc.CodeKeyMintingOff )
+		return
+	case errors.Is( issue_err , models.ErrParentKeyDead ) , errors.Is( issue_err , models.ErrAPIKeyDisabled ):
+		err = refuse( fiber.StatusForbidden , issue_err.Error() )
+		return
+	case errors.Is( issue_err , models.ErrAgentKeyLimit ) , errors.Is( issue_err , models.ErrAPIKeyLimit ):
+		err = refuse( fiber.StatusBadRequest , issue_err.Error() )
+		return
+	case errors.Is( issue_err , models.ErrAPIKeyRole ):
+		err = refuse( fiber.StatusBadRequest , "role cannot be above the account's own" , fiber.Map{ "field": "role" } )
+		return
+	case issue_err != nil:
+		err = issue_err
+		return
+	}
+	base := strings.TrimRight( c.BaseURL() , "/" )
+	reply = &agentKeyReply{
+		newAPIKeyReply: newAPIKeyReply{ apiKeyRow: newAPIKeyRow( key , "" ) , Credential: credential },
+		BaseURL:        base,
+		APIDocURL:      base + "/api/api.md",
+		RevokeURL:      base + "/api/keys/self/revoke",
+		Usage:          "Send Authorization: Bearer <credential> to any route under base_url, as described in the API reference. POST {} to revoke_url with this key when the job is done.",
+	}
+	handlers.audit( c , logs.KindAdmin , "agent key minted" , fiber.Map{ "key_id": key.ID , "name": key.Name , "role": key.Role , "minted_by_key": key.MintedByKey } )
+	return
+}
+
+// revokeSelf is a key revoking itself (spec KEY-34), and with it everything it
+// made: what an agent does with its agent key when the job is done. Over MCP
+// it would end the connection's own key, so it has no tool.
+//
+// @route("POST /api/keys/self/revoke", summary="Revoke the calling key",
+//     tag="API keys", access=KEY_ONLY, feature="api_keys",
+//     description="Revokes the calling key at once, with the keys, login links and invite links it made. "
+//         "A viewer key may call it.",
+//     mcp_http="Revokes the calling key: over MCP it would end the connection's own key.",
+// )
+func ( handlers *Handlers ) revokeSelf( c fiber.Ctx , in *apidoc.None ) ( reply *okReply , err error ) {
+	actor := security.ActorFrom( c )
+	if err = models.RevokeAPIKey( handlers.Store , actor.KeyID() ); err != nil { return }
+	handlers.audit( c , logs.KindAdmin , "api key revoked" , fiber.Map{ "key_id": actor.KeyID() , "self": true } )
+	reply = &okReply{ Ok: true }
 	return
 }

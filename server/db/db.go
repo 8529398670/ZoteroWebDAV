@@ -375,6 +375,13 @@ func ( store *Store ) decode( bucket string , key []byte , raw []byte , out any 
 	plain , err := store.open( bucket , key , raw )
 	if err != nil { return }
 	err = json.Unmarshal( plain , out )
+	// Plain text where a sealed record was expected, or a sealed one read as
+	// plain, is what server.encrypt_at_rest being changed after data was
+	// written looks like, and the parser's own words do not say so.
+	var syntax *json.SyntaxError
+	if errors.As( err , &syntax ) {
+		err = fmt.Errorf( "the stored record %s/%q is not valid JSON -- was server.encrypt_at_rest changed after data was written?: %w" , bucket , key , err )
+	}
 	return
 }
 

@@ -22,13 +22,14 @@ const (
 	CodeConflict         = "conflict"          // a 409
 	CodeRateLimited      = "rate_limited"      // a 429
 	CodeForbidden        = "forbidden"         // any other 403: a bad csrf token, a cross-origin call
+	CodeMaintenance      = "maintenance"       // a 503: the app is in maintenance mode
 )
 
 // ErrorCodes is the whole list, in the contract's order.
 var ErrorCodes = []string{
 	CodeNotAuthenticated , CodeNotAdmin , CodeViewOnly , CodeSessionOnly , CodeOwnerRequired ,
 	CodeOwnerProtected , CodeKeyMintingOff , CodeServiceAccount , CodeNotFound , CodeInvalid ,
-	CodeConflict , CodeRateLimited , CodeForbidden ,
+	CodeConflict , CodeRateLimited , CodeForbidden , CodeMaintenance ,
 }
 
 // StatusCode is the code a refusal gets when nothing more exact was said:

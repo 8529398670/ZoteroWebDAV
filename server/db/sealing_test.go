@@ -4,6 +4,7 @@ import (
 	json "encoding/json"
 	os "os"
 	filepath "path/filepath"
+	strings "strings"
 	testing "testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -50,6 +51,23 @@ func TestARecordMovedToAnotherPlaceDoesNotOpen( t *testing.T ) {
 	if err = store.Get( BucketUsers , other , &read ); err == nil { t.Fatalf( "a copied record opened as %q" , read.Name ) }
 	if err = store.Get( BucketSessions , owner , &read ); err == nil { t.Fatalf( "a record moved to another bucket opened as %q" , read.Name ) }
 	if err = store.Get( BucketUsers , owner , &read ); err != nil || read.Name != "owner" { t.Fatalf( "the record in its place: %v %q" , err , read.Name ) }
+}
+
+// A sealed record read by a server with server.encrypt_at_rest off is not JSON,
+// and the error says what probably happened rather than quoting the parser.
+func TestAnUnreadableRecordNamesEncryptAtRest( t *testing.T ) {
+	cfg := sealingConfig( t )
+	store , err := Open( cfg )
+	if err != nil { t.Fatal( err ) }
+	if err = store.Put( BucketUsers , encryption.Uint64ToBytes( 1 ) , sealedName{ Name: "owner" } ); err != nil { t.Fatal( err ) }
+	store.Close()
+	cfg.EncryptAtRest = false
+	store , err = Open( cfg )
+	if err != nil { t.Fatal( err ) }
+	defer store.Close()
+	read := sealedName{}
+	err = store.Get( BucketUsers , encryption.Uint64ToBytes( 1 ) , &read )
+	if err == nil || strings.Contains( err.Error() , "server.encrypt_at_rest" ) == false { t.Fatalf( "%v" , err ) }
 }
 
 // S12: a database sealed the old way (secret.key itself, bound to nothing) is

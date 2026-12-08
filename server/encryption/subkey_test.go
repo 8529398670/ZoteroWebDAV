@@ -3,6 +3,8 @@ package encryption
 import (
 	hex "encoding/hex"
 	testing "testing"
+
+	bcrypt "golang.org/x/crypto/bcrypt"
 )
 
 // S12: each purpose seals with its own subkey of secret.key, so a value sealed
@@ -33,4 +35,16 @@ func TestTheSubkeyMatchesTheOtherTemplate( t *testing.T ) {
 	if got := SubKey( hex.EncodeToString( key ) , PurposeDB ); got != "5e724771cefe68145ad1684f85845a31bd5bf8cdeb61a78bd6a1bde0656139fd" {
 		t.Fatalf( "%s" , got )
 	}
+}
+
+// A hash made here costs 12, the same as the Python template's, and one made at
+// the old cost of 10 still verifies, because the cost is read from the hash.
+func TestBcryptHashesAtCostTwelveAndStillVerifiesOlderOnes( t *testing.T ) {
+	hashed , err := BcryptHash( "a secret" )
+	if err != nil { t.Fatal( err ) }
+	if cost , _ := bcrypt.Cost( []byte( hashed ) ); cost != 12 { t.Errorf( "cost %d, want 12" , cost ) }
+	if BcryptCompare( hashed , "a secret" ) == false || BcryptCompare( hashed , "another" ) { t.Error( "a new hash does not verify as it should" ) }
+	old , err := bcrypt.GenerateFromPassword( []byte( "a secret" ) , 10 )
+	if err != nil { t.Fatal( err ) }
+	if BcryptCompare( string( old ) , "a secret" ) == false { t.Error( "a cost-10 hash no longer verifies" ) }
 }

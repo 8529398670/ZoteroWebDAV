@@ -388,7 +388,7 @@ const App = {
     const body = Dom.get( "users-table" ).querySelector( "tbody" );
     await Pager.load( "users-table" , "users" , ( offset ) => Api.listUsers( offset , Pager.params( "users-table" ) ) , function ( user ) {
       const statusKey = user.expired ? "admin.status_expired" : user.disabled ? "admin.status_disabled" : "admin.status_active";
-      const statusTone = user.disabled ? "secondary" : "success";
+      const statusTone = user.expired ? "warning" : user.disabled ? "secondary" : "success";
 
       const reissueButton = Dom.el( "button" , {
         class: "btn btn-sm btn-outline-secondary",

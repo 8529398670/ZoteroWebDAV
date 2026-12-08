@@ -2,8 +2,7 @@
 // v3). ProjectPortal works through a service account of its own, never the
 // owner's key: Connect makes that account (when there is none by the name
 // given) and one admin key for it that may make keys and never sign-in links
-// (except the owner's own, when the owner switches on owner_sign_in),
-// shown once. The status lists its live keys and when they expire, and
+// (except the owner's own, when the owner switches on owner_sign_in), shown once. The status lists its live keys and when they expire, and
 // Disconnect revokes them all, and with them everything they made.
 //
 // Only the owner has the card: the routes are the owner's (role=OWNER), and
@@ -62,9 +61,9 @@ const Portal = {
       toggle.addEventListener( "change" , () => this.onOwnerSignIn( account , toggle ) );
       list.appendChild( Dom.el( "li" , { class: "list-group-item" , children: [
         Dom.el( "div" , { class: "form-check form-switch mb-0" , children: [
-          toggle,
-          Dom.el( "label" , { class: "form-check-label" , attrs: { for: id } , text: I18n.get( "portal.owner_sign_in_label" ) + " (" + account.display_name + ")" } ),
-        ] } ),
+          toggle ,
+          Dom.el( "label" , { class: "form-check-label" , attrs: { for: id } , text: I18n.get( "portal.owner_sign_in_label" ) + " (" + account.display_name + ")" } ) ,
+        ] } ) ,
       ] } ) );
     }
     const button = Dom.get( "portal-disconnect-button" );

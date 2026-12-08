@@ -49,7 +49,8 @@ Usage:
                                      fresh link for an existing user; once and
                                      30 minutes unless -uses/-expires say otherwise
   list-users                         id, name, role, status
-  set-disabled    -user-id 3 -disabled=true
+  set-disabled    -user-id 3 [-enable]
+                                     disable an account; -enable turns it back on
   revoke-access   -user-id 3         end every session, login link and API key
   reset-2fa       -user-id 3         take two-factor sign-in off an account
   delete-user     -user-id 3 -yes    remove the account and everything it held
@@ -103,7 +104,7 @@ secret.key.retired-<time>, because every backup made before it still needs it.
 
 Reachable two ways, identical either way:
   ./zoterowebdav manage list-users     (the single portable binary)
-  ./manage list-users                      (the standalone tool in the image)
+  docker exec <name> /app/server manage list-users     (in the container)
 
 These work whether or not the server is running. With the server up the
 command is sent to it over the control socket; with the server stopped the database is opened directly.
@@ -117,6 +118,13 @@ written with, or the stored records cannot be decrypted.
 // a bare "manage" with no subcommand.
 func Usage() {
 	fmt.Print( usage )
+}
+
+// UsageText is the same list as a string, for an entry point that prints it
+// somewhere other than stdout.
+func UsageText() ( text string ) {
+	text = usage
+	return
 }
 
 // backend is the small set of operations the commands need. Having both a
@@ -716,7 +724,7 @@ func commandBootstrapAdmin( back backend , cfg *config.Config , arguments []stri
 func commandCreateLogin( back backend , cfg *config.Config , arguments []string ) ( err error ) {
 	set := flag.NewFlagSet( "create-login" , flag.ExitOnError )
 	name := set.String( "name" , "" , "display name" )
-	role := set.String( "role" , models.RoleUser , "admin or user" )
+	role := set.String( "role" , models.RoleUser , "admin, user or viewer" )
 	uses := set.String( "uses" , "" , "how many sign-ins the link allows: a number (1-1000) or unlimited (default once)" )
 	expires := set.String( "expires" , "" , "how long the link lasts: 30m, 12h, 7d, or never (default from config)" )
 	set.Parse( arguments )
@@ -726,7 +734,7 @@ func commandCreateLogin( back backend , cfg *config.Config , arguments []string 
 		return
 	}
 	if models.ValidRole( *role ) == false {
-		err = fmt.Errorf( "-role must be admin or user" )
+		err = fmt.Errorf( "-role must be admin, user or viewer" )
 		return
 	}
 	link , err := models.ParseLoginLinkFlags( *uses , *expires )
@@ -1043,7 +1051,7 @@ func commandCreateKey( back backend , cfg *config.Config , arguments []string ) 
 	set := flag.NewFlagSet( "create-key" , flag.ExitOnError )
 	user_id := set.Uint64( "user-id" , 0 , "id of the account the key belongs to" )
 	name := set.String( "name" , "" , "what this key is for, e.g. \"deploy bot\"" )
-	role := set.String( "role" , models.RoleUser , "admin or user (never more than the account has)" )
+	role := set.String( "role" , models.RoleUser , "admin, user or viewer (never more than the account has)" )
 	days := set.Int( "days" , -1 , "lifetime in days; 0 never expires; omit for the server default" )
 	set.Parse( arguments )
 
@@ -1052,7 +1060,7 @@ func commandCreateKey( back backend , cfg *config.Config , arguments []string ) 
 		return
 	}
 	if models.ValidRole( *role ) == false {
-		err = fmt.Errorf( "-role must be admin or user" )
+		err = fmt.Errorf( "-role must be admin, user or viewer" )
 		return
 	}
 
@@ -1181,10 +1189,15 @@ func commandTransferOwner( back backend , arguments []string ) ( err error ) {
 func commandSetDisabled( back backend , arguments []string ) ( err error ) {
 	set := flag.NewFlagSet( "set-disabled" , flag.ExitOnError )
 	user_id := set.Uint64( "user-id" , 0 , "id of an existing user" )
-	disabled := set.Bool( "disabled" , true , "true to disable, false to re-enable" )
+	enable := set.Bool( "enable" , false , "re-enable the account instead of disabling it" )
+	// The old spelling, kept so a script that passes it keeps working.
+	disabled := set.Bool( "disabled" , true , "deprecated: use -enable; false re-enables" )
 	set.Parse( arguments )
 
-	user , err := back.SetDisabled( *user_id , *disabled )
+	// -enable wins when both are given.
+	disable := *disabled
+	if *enable { disable = false }
+	user , err := back.SetDisabled( *user_id , disable )
 	if err != nil { return }
 	fmt.Printf( "user #%d (%s) disabled=%v\n" , user.ID , user.DisplayName , user.Disabled )
 	return

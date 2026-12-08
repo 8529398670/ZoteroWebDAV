@@ -587,6 +587,24 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Status: 201,
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.createMyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/keys/self/mint" , apidoc.Op{
+		Summary: "Make a short-lived key for an agent",
+		Description: "Makes an agent key: acts as the same account as the calling key, an hour by default (expires_in_minutes, 1-1440, never past the calling key's expiry), with the calling key's role or a lower one. Use it to call this HTTP API directly, with Authorization: Bearer <credential>, for bulk work, large data or a route that has no MCP tool. It is revoked with the calling key, cannot make agent keys itself, and a key holds at most 5 live ones. Answers the key and its credential (shown only now), the server's base_url, the API reference's address and the address that revokes it.",
+		Tag: "API keys",
+		Access: apidoc.KeyOnly,
+		Feature: "api_keys",
+		Status: 201,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.mintAgentKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAPIKey )
+	apidoc.Mount( app , "POST" , "/api/keys/self/revoke" , apidoc.Op{
+		Summary: "Revoke the calling key",
+		Description: "Revokes the calling key at once, with the keys, login links and invite links it made. A viewer key may call it.",
+		Tag: "API keys",
+		Access: apidoc.KeyOnly,
+		Feature: "api_keys",
+		MCPHTTP: "Revokes the calling key: over MCP it would end the connection's own key.",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.revokeSelf , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAPIKey )
 	apidoc.Mount( app , "POST" , "/api/keys/self/rotate" , apidoc.Op{
 		Summary: "Rotate the calling key",
 		Description: "Gives the calling key a new secret and answers its new credential, shown only now. The old secret stops working at once. The key's id, name, role, grants, lineage and expiry stay as they are, so the keys and links it made keep working; rotating never extends the expiry. A viewer key may call it.",

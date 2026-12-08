@@ -91,7 +91,9 @@ func New( store *db.Store , logger *logs.Logger ) ( registry *Registry ) {
 	return
 }
 
-// Register adds a job. A record that cannot be read is reported and treated as
+// Register adds a job. A name already registered panics: the second job would
+// otherwise replace the first without a word, and the mistake is in the code,
+// so it should stop the program at startup. A record that cannot be read is reported and treated as
 // never run, since running a job early is the safer mistake.
 func ( registry *Registry ) Register( name string , interval time.Duration , run Func ) {
 	record , err := models.LoadJobRecord( registry.store , name )
@@ -101,6 +103,9 @@ func ( registry *Registry ) Register( name string , interval time.Duration , run
 	}
 	registry.lock.Lock()
 	defer registry.lock.Unlock()
+	if registry.jobs[ name ] != nil {
+		panic( fmt.Sprintf( "jobs: job %q is already registered" , name ) )
+	}
 	registry.jobs[ name ] = &job{ name: name , interval: interval , run: run , record: *record }
 }
 

@@ -5,8 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light" />
   <title data-i18n="app.title">&nbsp;</title>
-  <link rel="icon" href="/favicon.ico" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/favicon.ico" sizes="48x48" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
   <!-- Before the stylesheets paint, so a saved dark theme never flashes light. -->
+  <script src="/js/brand.js"></script>
   <script src="/js/theme.js"></script>
   <!-- Bootstrap 5 and its icon font, vendored (see /vendor/README.md), then
        this app's overrides on top. -->
@@ -35,7 +39,10 @@
         <i class="bi bi-list" aria-hidden="true"></i>
       </button>
       <!-- The app's name is the way home, from any screen. -->
-      <a href="/" class="navbar-brand fw-semibold me-auto" data-i18n="app.title"></a>
+      <a href="/" class="navbar-brand fw-semibold me-auto app-brand">
+        <img class="app-brand-mark" src="/icon.svg" alt="" width="28" height="28" />
+        <span class="text-truncate" data-i18n="app.title"></span>
+      </a>
       <span class="navbar-text small d-none d-md-inline" data-i18n="app.tagline"></span>
       <div id="app-nav" class="d-flex align-items-center gap-2" hidden>
         <!-- The app's own top-level links go here. Your account is in the
@@ -47,8 +54,9 @@
   <div class="app-shell">
     <!--
       Every signed-in screen is one entry here and one data-view section in
-      <main>. nav.js shows the one the URL hash names, and hides an entry
-      whose section the app left hidden (admin-only, switched off, ...).
+      <main>. nav.js shows the one the URL path names (an old #hash bookmark is
+      adopted once), and hides an entry whose section the app left hidden
+      (admin-only, switched off, ...).
       offcanvas-lg: a slide-in panel on a phone, a fixed column from lg up.
     -->
     <aside id="sidebar" class="offcanvas-lg offcanvas-start app-sidebar" tabindex="-1" aria-labelledby="sidebar-title" hidden>
@@ -341,7 +349,7 @@
             select is revealed only for an admin (see keys.js) because a key can
             never carry more permission than the account that owns it.
           -->
-          <section class="card" id="api-keys-panel" data-path="/account/api-keys" data-write hidden>
+          <section class="card" id="api-keys-panel" data-path="/account/api-keys" hidden>
             <div class="card-body">
               <h3 class="card-title" data-i18n="api_keys.heading"></h3>
               <p class="text-body-secondary" data-i18n="api_keys.description"></p>
@@ -353,7 +361,7 @@
                 </span>
               </p>
 
-              <form id="create-key-form" class="row g-3 align-items-end" autocomplete="off">
+              <form id="create-key-form" data-write class="row g-3 align-items-end" autocomplete="off">
                 <div class="col-md">
                   <label for="key-name" class="form-label" data-i18n="api_keys.name_label"></label>
                   <input id="key-name" class="form-control" name="name" maxlength="80" required

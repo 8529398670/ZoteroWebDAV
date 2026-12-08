@@ -328,8 +328,8 @@ func ( guard *Guard ) RequireSession( c fiber.Ctx ) ( err error ) {
 }
 
 // ViewerMayCall is what a viewer may send besides reads (portal contract v2,
-// role viewer): signing out, ending its own sessions, and cancelling its own
-// login link. Everything else that is not GET, HEAD or OPTIONS answers 403 view_only
+// role viewer): signing out, ending its own sessions (one, several at once, or
+// all the others), and cancelling its own login link. Everything else that is not GET, HEAD or OPTIONS answers 403 view_only
 // (ViewOnly). path may be a real path or a route's template; both match.
 func ViewerMayCall( method string , path string ) ( ok bool ) {
 	switch {
@@ -340,9 +340,16 @@ func ViewerMayCall( method string , path string ) ( ok bool ) {
 		ok = true
 	case path == "/api/account/sessions/revoke-others":
 		ok = true
+	// Ending several of its own sessions at once is the same thing, in bulk.
+	case path == "/api/bulk/account/sessions/revoke":
+		ok = true
 	// A key rotating its own secret takes the old one away: a viewer key
 	// keeps itself current like any other (portal contract v3).
 	case path == "/api/keys/self/rotate":
+		ok = true
+	// A viewer key may make a viewer agent key (no stronger than itself), and
+	// revoke itself, which only takes power away.
+	case path == "/api/keys/self/mint" || path == "/api/keys/self/revoke":
 		ok = true
 	case strings.HasPrefix( path , "/api/account/sessions/" ) && strings.HasSuffix( path , "/revoke" ):
 		ok = true

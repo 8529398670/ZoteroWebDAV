@@ -44,6 +44,13 @@ func CommandUsage() {
 	fmt.Print( commandUsage )
 }
 
+// CommandUsageText is the same list as a string, for an entry point that
+// prints it somewhere other than stdout.
+func CommandUsageText() ( text string ) {
+	text = commandUsage
+	return
+}
+
 // RunCommand executes `config <subcommand>`. arguments is everything after
 // "config".
 //

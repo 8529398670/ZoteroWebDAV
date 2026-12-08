@@ -268,6 +268,7 @@ theme:
   preview_row: "Table row {n}"
   preview_button: "Button"
   preset_default: "Default"
+  preset_mono: "Mono"
   preset_ocean: "Ocean"
   preset_forest: "Forest"
   preset_sepia: "Sepia"
@@ -533,6 +534,9 @@ api_keys:
   sign_in_confirm: "Let this key make sign-in links for your account? Whoever holds the key could then open a browser signed in as you, with everything you can do there. Each link works once, for 15 minutes. You can turn this off again at any time."
   sign_in_turned_on: "This key can now make sign-in links."
   sign_in_turned_off: "This key can no longer make sign-in links. Any unused link it made has stopped working."
+  # Keys an agent minted for itself through MCP.
+  status_agent: "agent key"
+  agent_minted_by: "made through MCP by key {key}"
   revoke_button: "Revoke"
   # Empty this string to stop asking for confirmation before revoking.
   revoke_confirm: "Revoke this key? Anything using it stops working immediately."

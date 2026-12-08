@@ -3,6 +3,7 @@ package routes
 import (
 	json "encoding/json"
 	io "io"
+	os "os"
 	http "net/http"
 	filepath "path/filepath"
 	strings "strings"
@@ -19,6 +20,14 @@ import (
 	security "zoterowebdav/server/security"
 	static "zoterowebdav/server/static"
 )
+
+// TestMain runs this package's tests with a cheap bcrypt: they redeem
+// hundreds of login links, and at the real cost that alone takes minutes.
+// encryption's own tests keep the real cost.
+func TestMain( m *testing.M ) {
+	encryption.UseCheapBcryptForTests()
+	os.Exit( m.Run() )
+}
 
 // What the tests in this package share: an app wired through the real routes,
 // and a browser to drive it with. Anything one feature's tests alone use stays

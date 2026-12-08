@@ -38,10 +38,12 @@ const Keys = {
         Dom.show( Dom.get( "key-doc-part" ) , true );
       }
     }
-    // Only an admin is offered the role choice. A non-admin has exactly one
-    // option, and an "admin" entry the server would refuse is worse than no
-    // choice at all.
-    Dom.show( Dom.get( "key-role-field" ) , me.role === "admin" );
+    // The role choice: user or viewer for everyone, admin only for an admin.
+    // An "admin" entry the server would refuse is worse than no entry at all.
+    Dom.show( Dom.get( "key-role-field" ) , me.role !== "viewer" );
+    const adminOption = Dom.get( "key-role" ).querySelector( "option[value=admin]" );
+    adminOption.disabled = me.role !== "admin";
+    Dom.show( adminOption , me.role === "admin" );
     Dom.onSubmit( Dom.get( "create-key-form" ) , this.onCreate.bind( this ) );
     Dom.get( "copy-key-button" ).addEventListener( "click" , this.onCopy.bind( this ) );
     Pager.sortable( "keys-table" , () => this.refresh() );
@@ -75,7 +77,7 @@ const Keys = {
   async onCreate( event ) {
     event.preventDefault();
     const name = Dom.get( "key-name" ).value.trim();
-    const role = this.me.role === "admin" ? Dom.get( "key-role" ).value : "user";
+    const role = Dom.get( "key-role" ).value;
 
     // An empty field means "no opinion", which the server reads as its
     // configured default. Sending 0 instead would ask for a key that never
@@ -159,7 +161,9 @@ const Keys = {
   // table this one is not. This table keeps its row, so the name being edited
   // does not vanish from under the keyboard; the other shows the same key.
   nameCell( key , rename , refreshOther ) {
-    const cell = Dom.el( "td" , { children: [ Dom.editable( key.name , {
+    // A viewer changes nothing, its own keys' names included.
+    const plain = Keys.me.role === "viewer" ? Dom.el( "span" , { text: key.name } ) : null;
+    const cell = Dom.el( "td" , { children: [ plain || Dom.editable( key.name , {
       label: I18n.get( "api_keys.table_name" ),
       maxLength: 80,
       save: async function ( name ) {
@@ -205,6 +209,13 @@ const Keys = {
     const badges = [ Keys.statusBadge( key ) ];
     if ( key.may_sign_in && key.live ) {
       badges.push( document.createTextNode( " " ) , Dom.badge( I18n.get( "api_keys.status_sign_in" ) , "warning" ) );
+    }
+    if ( key.agent_key ) {
+      badges.push( document.createTextNode( " " ) , Dom.badge( I18n.get( "api_keys.status_agent" ) , "info" ) );
+    }
+    if ( key.agent_key && key.minted_by_key ) {
+      const text = I18n.get( "api_keys.agent_minted_by" ).replace( "{key}" , () => key.minted_by_key );
+      badges.push( Dom.el( "div" , { class: "small text-body-secondary" , text } ) );
     }
     return Dom.el( "td" , { children: badges } );
   },
@@ -347,7 +358,8 @@ const Keys = {
         Dom.el( "td" , { children: [ Dom.when( key.last_used_at , I18n.get( "api_keys.never" ) ) ] } ),
         Dom.el( "td" , { children: [ Dom.when( key.expires_at , I18n.get( "api_keys.never" ) ) ] } ),
         Dom.el( "td" , { children: [
-          Dom.rowActions( key.name , [
+          // A viewer's keys are listed, not changed: the server would refuse.
+          Dom.rowActions( key.name , Keys.me.role === "viewer" ? [] : [
             Keys.expiryButton( key , function ( id , days ) { return Api.setKeyExpiry( id , days ); } ),
             Keys.signInButton( key ),
             Keys.revokeButton( key , function ( id ) { return Api.revokeKey( id ); } ),

@@ -42,7 +42,7 @@ func newMonitored( t *testing.T , logging bool ) ( fixture *monitored ) {
 	handlers := base.handlers
 	handlers.Logs = logger
 
-	app := fiber.New( fiber.Config{ ErrorHandler: middleware.NewErrorHandler( nil ) } )
+	app := fiber.New( fiber.Config{ ErrorHandler: middleware.NewErrorHandler( nil , nil ) } )
 	app.Use( middleware.RequestID() )
 	app.Use( middleware.Recover( settings ) )
 	app.Use( middleware.RequestLog( logger ) )

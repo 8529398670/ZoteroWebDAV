@@ -116,12 +116,29 @@ func ConstantTimeEqual( a string , b string ) ( result bool ) {
 // bcrypt -- for login-link secrets
 // ---------------------------------------------------------------------------
 
+// bcryptCost is what every hash here is made with, the same as the Python
+// template's. A hash records its own cost, so one made at an older cost still
+// verifies.
+const bcryptCost = 12
+
+// bcryptCostInUse is bcryptCost, except in a test binary that called
+// UseCheapBcryptForTests.
+var bcryptCostInUse = bcryptCost
+
+// UseCheapBcryptForTests drops the cost to bcrypt's minimum for the rest of
+// the process. Test packages that sign in many times call it from TestMain;
+// production code never does. A hash keeps its own cost, so nothing a test
+// stores at the cheap cost reaches a real database.
+func UseCheapBcryptForTests() {
+	bcryptCostInUse = bcrypt.MinCost
+}
+
 // BcryptHash is used on login-link secrets. The cost is paid once per
 // sign-in through a link (a link can allow several) rather than on every
 // request, and sign-ins have their own rate budget, so bcrypt's slowness buys
 // real protection here without hurting throughput.
 func BcryptHash( plain_text string ) ( result string , err error ) {
-	hashed , err := bcrypt.GenerateFromPassword( []byte( plain_text ) , bcrypt.DefaultCost )
+	hashed , err := bcrypt.GenerateFromPassword( []byte( plain_text ) , bcryptCostInUse )
 	if err != nil { return }
 	result = string( hashed )
 	return

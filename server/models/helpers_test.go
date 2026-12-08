@@ -1,12 +1,20 @@
 package models
 
 import (
+	os "os"
 	filepath "path/filepath"
 	testing "testing"
 
 	config "zoterowebdav/server/config"
 	db "zoterowebdav/server/db"
+	encryption "zoterowebdav/server/encryption"
 )
+
+// TestMain: see the same function in server/routes/fixture_test.go.
+func TestMain( m *testing.M ) {
+	encryption.UseCheapBcryptForTests()
+	os.Exit( m.Run() )
+}
 
 // testStore opens a throwaway database. The Config is built by hand rather
 // than through config.Load, which would find and maybe write a real

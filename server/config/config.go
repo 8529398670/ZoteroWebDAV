@@ -39,6 +39,7 @@ import (
 	runtime "runtime"
 	strings "strings"
 	time "time"
+	unicode "unicode"
 
 	yaml "gopkg.in/yaml.v3"
 )
@@ -115,6 +116,9 @@ type AppSection struct {
 	Name        string `yaml:"name"`
 	Repo        string `yaml:"repo"`
 	Description string `yaml:"description"`
+	Accent      string `yaml:"accent"`
+	Initials    string `yaml:"initials"`
+	Look        string `yaml:"look"`
 	ShowAbout   bool   `yaml:"show_about"`
 }
 
@@ -363,6 +367,12 @@ type Config struct {
 	Repo string
 	// Description is app.description.
 	Description string
+	// Accent and Initials are app.accent and app.initials as written: empty
+	// means worked out from the name (server/brand). Look is app.look:
+	// style1 or style2, empty meaning style1.
+	Accent   string
+	Initials string
+	Look     string
 	// ShowAbout is app.show_about: About in the menu.
 	ShowAbout bool
 
@@ -766,6 +776,9 @@ func ( file *File ) Validate() ( err error ) {
 	check( validRepo( file.App.Repo ) ,
 		"app.repo %q must be empty or a repository address like https://github.com/you/app (https, no query)" , file.App.Repo )
 	check( len( file.App.Description ) <= 500 , "app.description must be 500 characters or fewer" )
+	check( validAccent( file.App.Accent ) , "app.accent %q must be empty or a color like #4338ca" , file.App.Accent )
+	check( validInitials( file.App.Initials ) , "app.initials %q must be empty or one to three letters or digits" , file.App.Initials )
+	check( file.App.Look == "" || file.App.Look == "style1" || file.App.Look == "style2" , "app.look %q must be style1 or style2" , file.App.Look )
 
 	server := file.Server
 	check( strings.TrimSpace( server.Host ) != "" , "server.host must not be empty" )
@@ -917,6 +930,30 @@ func validRepo( value string ) ( result bool ) {
 	result = err == nil && parsed.Scheme == "https" && parsed.Host != "" &&
 		parsed.RawQuery == "" && parsed.Fragment == "" && parsed.User == nil &&
 		strings.ContainsAny( value , " \n\r\t\"<>" ) == false
+	return
+}
+
+// validAccent is brand.ValidAccent, here because server/brand imports this
+// package: empty, or #rrggbb.
+func validAccent( value string ) ( result bool ) {
+	if value == "" { return true }
+	if len( value ) != 7 || value[ 0 ] != '#' { return }
+	for _ , char := range strings.ToLower( value[ 1: ] ) {
+		if strings.ContainsRune( "0123456789abcdef" , char ) == false { return }
+	}
+	result = true
+	return
+}
+
+// validInitials is brand.ValidInitials: empty, or one to three letters or
+// digits.
+func validInitials( value string ) ( result bool ) {
+	runes := []rune( value )
+	if len( runes ) > 3 { return }
+	for _ , char := range runes {
+		if unicode.IsLetter( char ) == false && unicode.IsDigit( char ) == false { return }
+	}
+	result = true
 	return
 }
 
@@ -1201,6 +1238,9 @@ func build( file *File , path string , paths Paths , secret_key string ) ( cfg *
 		LiveReload:     file.Server.LiveReload,
 		Repo:           cleanRepo( file.App.Repo ),
 		Description:    file.App.Description,
+		Accent:         file.App.Accent,
+		Initials:       file.App.Initials,
+		Look:           file.App.Look,
 		ShowAbout:      file.App.ShowAbout,
 
 		SecretKey:     secret_key,
