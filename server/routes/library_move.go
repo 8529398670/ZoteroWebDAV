@@ -54,18 +54,18 @@ func ( handlers *Handlers ) moveLibraryItems( c fiber.Ctx , in *moveItemsRequest
 		if to == "" { to = item.From }
 		moves[ index ] = models.LibraryMove{ From: item.From , To: to , Set: item.Set }
 	}
-	results , err := models.MoveLibraryItems( handlers.Store , library_id , moves , in.DryRun )
+	results , err := models.MoveLibraryItems( handlers.store( c ) , library_id , moves , in.DryRun )
 	if err != nil { return }
 	reply = &moveItemsReply{ Results: make( []itemMoveResult , len( results ) ) , DryRun: in.DryRun }
 	for index , result := range results {
 		row := itemMoveResult{ From: result.From , To: result.To , Status: result.Status , Error: result.Error , Children: result.Children }
 		if result.Status == "moved" {
 			if in.DryRun {
-				if attachment , get_err := models.GetDAVAttachment( handlers.Store , library_id , result.From ); get_err == nil {
+				if attachment , get_err := models.GetDAVAttachment( handlers.store( c ) , library_id , result.From ); get_err == nil {
 					row.Files = attachment.HasZip || attachment.HasProp
 				}
 			} else if handlers.DAV != nil {
-				moved , move_err := handlers.DAV.MoveAttachment( library_id , result.From , result.To )
+				moved , move_err := handlers.DAV.MoveAttachment( handlers.store( c ) , library_id , result.From , result.To )
 				row.Files = moved
 				if move_err != nil { row.Error = "the item moved, its files did not: " + move_err.Error() }
 			}
@@ -118,7 +118,7 @@ func ( handlers *Handlers ) moveLibraryCollections( c fiber.Ctx , in *moveCollec
 		if to == "" { to = collection.From }
 		moves[ index ] = models.LibraryMove{ From: collection.From , To: to , Set: collection.Set }
 	}
-	results , err := models.MoveLibraryCollections( handlers.Store , library_id , moves , in.DryRun )
+	results , err := models.MoveLibraryCollections( handlers.store( c ) , library_id , moves , in.DryRun )
 	if err != nil { return }
 	reply = &moveCollectionsReply{ Results: make( []collectionMoveResult , len( results ) ) , DryRun: in.DryRun }
 	for index , result := range results {

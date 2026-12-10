@@ -228,6 +228,6 @@ func moveLibrary( store *db.Store , library_id uint64 , kind string , moves []Li
 		results = nil
 		return
 	}
-	libraryChanged( library_id , false )
+	libraryChanged( store , library_id , false )
 	return
 }

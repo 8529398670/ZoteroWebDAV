@@ -23,6 +23,14 @@ const (
 	CodeRateLimited      = "rate_limited"      // a 429
 	CodeForbidden        = "forbidden"         // any other 403: a bad csrf token, a cross-origin call
 	CodeMaintenance      = "maintenance"       // a 503: the app is in maintenance mode
+
+	// Instances (portal contract v4, spec 14-instances.md).
+	CodeOwnerSeat        = "owner_seat"        // 409: the owner's seat has no password, PIN, two-factor or own link
+	CodeInstanceFull     = "instance_full"     // 409: the instance is at its account limit
+	CodeInstanceQuota    = "instance_quota"    // 413: the instance is at its storage limit
+	CodeInstanceOffline  = "instance_offline"  // 503: the instance is being restored
+	CodeInstancePurged   = "instance_purged"   // 410: the instance was deleted for good
+	CodeTwoFactorNeeded  = "two_factor_needed" // 403: the owner must turn two-factor on first
 )
 
 // ErrorCodes is the whole list, in the contract's order.
@@ -30,6 +38,17 @@ var ErrorCodes = []string{
 	CodeNotAuthenticated , CodeNotAdmin , CodeViewOnly , CodeSessionOnly , CodeOwnerRequired ,
 	CodeOwnerProtected , CodeKeyMintingOff , CodeServiceAccount , CodeNotFound , CodeInvalid ,
 	CodeConflict , CodeRateLimited , CodeForbidden , CodeMaintenance ,
+	CodeOwnerSeat , CodeInstanceFull , CodeInstanceQuota , CodeInstanceOffline , CodeInstancePurged ,
+	CodeTwoFactorNeeded ,
+}
+
+// Coded is an error that says how to answer it: a refusal from below the
+// routes (models.Refusal), which the route answers with its own status and
+// code instead of a 500.
+type Coded interface {
+	error
+	HTTPStatus() int
+	HTTPCode() string
 }
 
 // StatusCode is the code a refusal gets when nothing more exact was said:

@@ -16,6 +16,7 @@ import (
 	config "zoterowebdav/server/config"
 	db "zoterowebdav/server/db"
 	encryption "zoterowebdav/server/encryption"
+	instances "zoterowebdav/server/instances"
 	models "zoterowebdav/server/models"
 	security "zoterowebdav/server/security"
 	static "zoterowebdav/server/static"
@@ -42,6 +43,26 @@ type authFixture struct {
 	handlers *Handlers
 }
 
+// testInstance opens a server for a test the way main.go does: control.db and
+// one instance, whose database is store and whose owner seat is owner.
+// AppDir is the test's own folder when cfg does not name one.
+func testInstance( t *testing.T , cfg *config.Config ) ( manager *instances.Manager , store *db.Store , owner *models.User ) {
+	t.Helper()
+	if cfg.AppDir == "" { cfg.AppDir = filepath.Dir( cfg.DatabasePath ) }
+	manager , err := instances.Open( cfg )
+	if err != nil { t.Fatal( err ) }
+	t.Cleanup( func() { manager.Close() } )
+	instance , err := manager.Create( "Test" )
+	if err != nil { t.Fatal( err ) }
+	store , release , err := manager.Acquire( instance.IID )
+	if err != nil { t.Fatal( err ) }
+	t.Cleanup( release )
+	owner_id , err := models.OwnerID( store )
+	if err != nil { t.Fatal( err ) }
+	if owner , err = models.GetUser( store , owner_id ); err != nil { t.Fatal( err ) }
+	return
+}
+
 // browser is one cookie jar.
 type browser struct {
 	fixture *authFixture
@@ -60,16 +81,12 @@ func newAuthFixture( t *testing.T ) ( fixture *authFixture ) {
 		InviteLinksEnabled: true,
 		SessionTTL:       time.Hour,
 	}
-	store , err := db.Open( cfg )
-	if err != nil { t.Fatal( err ) }
-	t.Cleanup( func() { store.Close() } )
-	owner , _ := models.CreateUser( store , "Owner" , models.RoleAdmin )
-	if _ , err = models.EnsureOwner( store ); err != nil { t.Fatal( err ) }
+	manager , store , owner := testInstance( t , cfg )
 	alice , _ := models.CreateUser( store , "Alice" , models.RoleUser )
 
 	static_server , _ := static.New( fstest.MapFS{ "index.html": { Data: []byte( "index" ) } } )
 	settings := config.NewStaticHolder( cfg )
-	handlers := New( store , settings , security.New( store , settings ) , nil , static_server , "test" )
+	handlers := New( manager , settings , security.New( manager , settings ) , nil , static_server , "test" )
 	app := fiber.New()
 	app.Use( checkReplies( t ) )
 	handlers.Register( app )

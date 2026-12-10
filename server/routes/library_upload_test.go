@@ -72,7 +72,6 @@ func sendAttachmentPiece( t *testing.T , client *browser , query url.Values , bo
 func TestUploadAttachment( t *testing.T ) {
 	fixture := libraryFixture( t )
 	fixture.cfg.AppDir = t.TempDir()
-	fixture.cfg.WebDAV.Dir = t.TempDir()
 	fixture.cfg.WebDAV.MaxFileBytes = 64 * 1024 * 1024
 	alice := fixture.signIn( t , fixture.alice.ID )
 	if status , reply := send( t , alice , "/api/library/items/LINKED01" , fiber.Map{ "version": 3 , "data": fiber.Map{ "itemType": "attachment" , "linkMode": "linked_file" , "path": "/old/Café.pdf" , "title": "Café" } } ); status != fiber.StatusOK { t.Fatalf( "%d %v" , status , reply ) }

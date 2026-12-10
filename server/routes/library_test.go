@@ -18,7 +18,7 @@ func libraryFixture( t *testing.T ) ( fixture *authFixture ) {
 	t.Helper()
 	fixture = newAuthFixture( t )
 	fixture.cfg.WebDAV.Enabled = true
-	fixture.handlers.DAV = dav.New( fixture.store , fixture.handlers.Settings , nil )
+	fixture.handlers.DAV = dav.New( fixture.handlers.Instances , fixture.handlers.Settings , nil )
 	return
 }
 

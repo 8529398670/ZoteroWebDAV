@@ -10,6 +10,7 @@ import (
 	strings "strings"
 	time "time"
 
+	db "zoterowebdav/server/db"
 	disk "zoterowebdav/server/disk"
 	models "zoterowebdav/server/models"
 )
@@ -34,7 +35,7 @@ var ErrDiskFull = errors.New( "the server is out of space" )
 // the .prop describes (the attachment's filename; the first file when it is
 // not among them). md5_hint, when given, is that file's md5 as Zotero
 // recorded it: an attachment already stored with it is left alone (skipped).
-func ( server *Server ) PutAttachment( user_id uint64 , key string , main string , files []SourceFile , md5_hint string , mtime_hint int64 ) ( skipped bool , err error ) {
+func ( server *Server ) PutAttachment( store *db.Store , user_id uint64 , key string , main string , files []SourceFile , md5_hint string , mtime_hint int64 ) ( skipped bool , err error ) {
 	if models.ZoteroKeyPattern.MatchString( key ) == false || len( files ) == 0 {
 		err = errors.New( "nothing to store" )
 		return
@@ -47,20 +48,20 @@ func ( server *Server ) PutAttachment( user_id uint64 , key string , main string
 	if md5_hint == "" {
 		if md5_hint , err = fileMD5( files[ main_index ] ); err != nil { return }
 	}
-	if existing , get_err := models.GetDAVAttachment( server.Store , user_id , key ); get_err == nil && existing.HasZip && existing.HasProp && existing.MD5 == md5_hint {
+	if existing , get_err := models.GetDAVAttachment( store , user_id , key ); get_err == nil && existing.HasZip && existing.HasProp && existing.MD5 == md5_hint {
 		skipped = true
 		return
 	}
 	cfg := server.cfg()
 	if cfg.WebDAV.MinFreeBytes > 0 {
-		if free , _ , space_err := disk.Space( cfg.WebDAV.Dir ); space_err == nil && int64( free ) < cfg.WebDAV.MinFreeBytes {
+		if free , _ , space_err := disk.Space( store.Dir() ); space_err == nil && int64( free ) < cfg.WebDAV.MinFreeBytes {
 			err = ErrDiskFull
 			return
 		}
 	}
-	state := server.state( user_id )
-	if err = server.ensureRoot( user_id , state ); err != nil { return }
-	fs := server.fsFor( user_id )
+	state := server.state( store , user_id )
+	if err = server.ensureRoot( store , user_id , state ); err != nil { return }
+	fs := server.fsFor( store , user_id )
 	if err = fs.putFile( "/zotero/" + key + ".zip" , func( out io.Writer ) error { return zipFiles( out , files ) } ); err != nil { return }
 	mtime := mtime_hint
 	if mtime <= 0 { mtime = files[ main_index ].ModTime.UnixMilli() }

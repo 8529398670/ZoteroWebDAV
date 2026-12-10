@@ -71,6 +71,16 @@ func ( handlers *Handlers ) ShowLoginPage( c fiber.Ctx ) ( err error ) {
 	return
 }
 
+// ShowInstanceSignIn is an instance's sign-in address, /i/{scope}: the
+// ordinary sign-in page, with the password form set to that scope (spec
+// INST-18). It answers the same whether or not the scope exists, so the
+// address says nothing about which instances there are.
+func ( handlers *Handlers ) ShowInstanceSignIn( c fiber.Ctx ) ( err error ) {
+	handlers.Guard.SetHint( c , c.Params( "scope" ) )
+	err = handlers.Static.ServeIndex( c )
+	return
+}
+
 // signInRules is what decides how a sign-in ends, from the running
 // configuration.
 func ( handlers *Handlers ) signInRules() ( rules models.SignInRules ) {
@@ -93,7 +103,7 @@ func ( handlers *Handlers ) signIn( c fiber.Ctx , signed *models.SignIn ) ( chal
 	}
 	handlers.destroyCookieSession( c )
 	if err = handlers.Guard.SetSessionCookie( c , signed.SessionCredential ); err != nil { return }
-	models.RecordSessionDevice( handlers.Store , signed.SessionCredential , c.IP() , logs.Truncate( c.Get( fiber.HeaderUserAgent ) , models.SessionUserAgentMax ) )
+	models.RecordSessionDevice( handlers.store( c ) , signed.SessionCredential , c.IP() , logs.Truncate( c.Get( fiber.HeaderUserAgent ) , models.SessionUserAgentMax ) )
 	return
 }
 
@@ -117,7 +127,16 @@ func ( handlers *Handlers ) signIn( c fiber.Ctx , signed *models.SignIn ) ( chal
 // )
 func ( handlers *Handlers ) redeemLoginLink( c fiber.Ctx , in *loginRequest ) ( reply *signInReply , err error ) {
 	credential := strings.Trim( strings.TrimSpace( in.Credential ) , "/" )
-	signed , redeem_err := models.RedeemLoginToken( handlers.Store , credential , handlers.signInRules() )
+	// The link names its instance (spec INST-14). One that names none that
+	// is live gets the same answer as a wrong secret, after the same bcrypt
+	// (INST-15).
+	var signed *models.SignIn
+	redeem_err := models.ErrLoginTokenInvalid
+	if store , bind_err := handlers.Guard.Bind( c , credential ); bind_err == nil {
+		signed , redeem_err = models.RedeemLoginToken( store , credential , handlers.signInRules() )
+	} else {
+		models.DummyCompare()
+	}
 	if redeem_err != nil {
 		// Expired, already spent, never existed, wrong secret, or a disabled
 		// account all get the same answer. Telling them apart would let
@@ -130,12 +149,13 @@ func ( handlers *Handlers ) redeemLoginLink( c fiber.Ctx , in *loginRequest ) ( 
 		err = redeem_err
 		return
 	}
+	handlers.Guard.NoteLegacy( "link" , credential )
 
 	message := "signed in with a login link"
-	issuer , detail := handlers.issuer( signed.IssuedBy )
+	issuer , detail := handlers.issuer( c , signed.IssuedBy )
 	if issuer != "" { message = "signed in with a link issued by " + issuer }
 	if signed.Challenge != "" { message = "login link accepted, waiting for a code" }
-	handlers.auditAs( c , handlers.logUser( signed.UserID , security.MethodSession ) , logs.KindAuth , logs.LevelInfo , message , detail )
+	handlers.auditAs( c , handlers.logUser( c , signed.UserID , security.MethodSession ) , logs.KindAuth , logs.LevelInfo , message , detail )
 	challenge , err := handlers.signIn( c , signed )
 	if err != nil { return }
 	reply = newSignInReply( challenge )
@@ -146,10 +166,10 @@ func ( handlers *Handlers ) redeemLoginLink( c fiber.Ctx , in *loginRequest ) ( 
 // (models.LoginToken.IssuedBy), for its log entry, and the detail that goes
 // with it; "" and nil when nobody else did. An admin can sign in as anyone
 // below them that way, so the account's own log says so.
-func ( handlers *Handlers ) issuer( admin_id uint64 ) ( name string , detail fiber.Map ) {
+func ( handlers *Handlers ) issuer( c fiber.Ctx , admin_id uint64 ) ( name string , detail fiber.Map ) {
 	if admin_id == 0 { return }
 	name = "#" + strconv.FormatUint( admin_id , 10 )
-	if admin , err := models.GetUser( handlers.Store , admin_id ); err == nil { name = admin.DisplayName }
+	if admin , err := models.GetUser( handlers.store( c ) , admin_id ); err == nil { name = admin.DisplayName }
 	detail = fiber.Map{ "issued_by": admin_id }
 	return
 }
@@ -186,10 +206,11 @@ func sameOriginJSON( c fiber.Ctx ) ( ok bool ) {
 // destroyCookieSession deletes the session named by this request's cookie,
 // if any. Deleting the record rather than only the cookie is what matters: a
 // copy of the cookie taken earlier is then dead too.
+//
+// The session may be in another scope than the one this request is now bound
+// to (signing in to another instance), so it is found from the cookie itself.
 func ( handlers *Handlers ) destroyCookieSession( c fiber.Ctx ) {
 	raw := c.Cookies( handlers.cfg().SessionCookieName() )
 	if raw == "" { return }
-	if credential , decrypt_err := handlers.Guard.DecryptCookie( raw ); decrypt_err == nil {
-		models.DestroySession( handlers.Store , credential )
-	}
+	handlers.Guard.DestroyCookieSession( raw )
 }

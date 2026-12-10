@@ -2,6 +2,7 @@ package models
 
 import (
 	os "os"
+	strings "strings"
 	filepath "path/filepath"
 	testing "testing"
 
@@ -21,7 +22,7 @@ func TestMain( m *testing.M ) {
 // config.yaml.
 func testStore( t *testing.T ) ( store *db.Store ) {
 	t.Helper()
-	cfg := &config.Config{ DatabasePath: filepath.Join( t.TempDir() , "test.db" ) }
+	cfg := &config.Config{ DatabasePath: filepath.Join( t.TempDir() , "test.db" ) , SecretKey: strings.Repeat( "ab" , 32 ) }
 	store , err := db.Open( cfg )
 	if err != nil { t.Fatal( err ) }
 	t.Cleanup( func() { store.Close() } )

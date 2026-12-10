@@ -32,7 +32,6 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
-	config "zoterowebdav/server/config"
 	encryption "zoterowebdav/server/encryption"
 )
 
@@ -111,7 +110,7 @@ func writeSchemaVersion( tx *bolt.Tx , version int ) ( err error ) {
 
 // migrate brings an open database up to date. fresh means the file did not
 // exist before this start.
-func ( store *Store ) migrate( cfg *config.Config , fresh bool , steps []Migration ) ( err error ) {
+func ( store *Store ) migrate( fresh bool , steps []Migration ) ( err error ) {
 	version , err := store.SchemaVersion()
 	if err != nil { return }
 	latest := len( steps )
@@ -128,7 +127,7 @@ func ( store *Store ) migrate( cfg *config.Config , fresh bool , steps []Migrati
 	}
 	if version == latest { return }
 
-	kept := fmt.Sprintf( "%s.before-migration-v%d-%s" , cfg.DatabasePath , version , time.Now().UTC().Format( "20060102-150405" ) )
+	kept := fmt.Sprintf( "%s.before-migration-v%d-%s" , store.path , version , time.Now().UTC().Format( "20060102-150405" ) )
 	if err = store.Snapshot( kept ); err != nil {
 		err = fmt.Errorf( "could not copy the database before migrating it: %w" , err )
 		return

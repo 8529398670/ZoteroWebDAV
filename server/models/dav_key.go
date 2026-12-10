@@ -9,15 +9,18 @@ import (
 )
 
 // The WebDAV master key seals the key of every file WebDAV writes encrypted
-// (webdav.encrypt_at_rest, see encryption.NewSegmentWriter). It is random,
-// made the first time it is needed, and kept in the database sealed by
-// secret.key's PurposeWebDAV subkey -- sealed on its own, so it is not
-// readable even with server.encrypt_at_rest off, and RekeyRecord moves it
-// to a new secret.key with the rest of the database. No file is rewritten
-// when the secret key rotates.
+// (webdav.encrypt_at_rest, see encryption.NewSegmentWriter). Each instance
+// has its own: random, made the first time it is needed, and kept in the
+// instance's database sealed by the PurposeWebDAV subkey of that database's
+// root (db.Store.Root: the instance's own root key, never secret.key itself)
+// -- sealed on its own, so it is not readable even with
+// server.encrypt_at_rest off, and RekeyRecord (rekeyFields) moves it with
+// the rest of the database: into an instance, to a new secret.key, or back
+// from a backup. No file is rewritten when the key it is sealed under
+// changes.
 //
-// The cost: an encrypted file cannot be read without this database, so back
-// the database up with the files.
+// The cost: an encrypted file cannot be read without its instance's
+// database, so back the database up with the files.
 
 const davMasterRecord = "master"
 
@@ -25,20 +28,29 @@ type davKeyRecord struct {
 	SealedKey string `json:"sealed_key"`
 }
 
-var davMaster struct {
-	mu  sync.Mutex
-	key string
+// davMasterEntry is each scope's master key once read. An entry belongs to
+// one open database: a store opened again (after it was closed for being
+// idle, or put back by a restore) reads its key again.
+type davMasterEntry struct {
+	store *db.Store
+	key   string
 }
 
-// DAVMasterKey is the WebDAV master key, as hex, made on first use.
-func DAVMasterKey( store *db.Store , secret_key string ) ( key_hex string , err error ) {
+var davMaster struct {
+	mu   sync.Mutex
+	keys map[string]davMasterEntry
+}
+
+// DAVMasterKey is store's WebDAV master key, as hex, made on first use.
+func DAVMasterKey( store *db.Store ) ( key_hex string , err error ) {
 	davMaster.mu.Lock()
 	defer davMaster.mu.Unlock()
-	if davMaster.key != "" {
-		key_hex = davMaster.key
+	if davMaster.keys == nil { davMaster.keys = map[string]davMasterEntry{} }
+	if cached , ok := davMaster.keys[ store.Scope() ]; ok && cached.store == store {
+		key_hex = cached.key
 		return
 	}
-	seal := encryption.SubKey( secret_key , encryption.PurposeWebDAV )
+	seal := encryption.SubKey( store.Root() , encryption.PurposeWebDAV )
 	err = store.Write( func( tx *db.Tx ) ( tx_err error ) {
 		record := &davKeyRecord{}
 		tx_err = tx.Get( db.BucketDAVKeys , []byte( davMasterRecord ) , record )
@@ -56,6 +68,6 @@ func DAVMasterKey( store *db.Store , secret_key string ) ( key_hex string , err 
 		key_hex = ""
 		return
 	}
-	davMaster.key = key_hex
+	davMaster.keys[ store.Scope() ] = davMasterEntry{ store: store , key: key_hex }
 	return
 }

@@ -23,8 +23,8 @@
 // order, each once:
 //
 //   - apidoc.Op's fields: summary, description, tag, access (SIGNED, the
-//     default, PUBLIC, SESSION_ONLY or KEY_ONLY), role (ADMIN or OWNER: the
-//     owner from a browser session, so SESSION_ONLY too), feature, mcp_http,
+//     default, PUBLIC, SESSION_ONLY or KEY_ONLY), role (ADMIN, INSTANCE_ADMIN
+//     or OWNER: the last two from a browser session, so SESSION_ONLY too), feature, mcp_http,
 //     status, errors, reply_description, body_type, reply_type, no_csrf and
 //     raw_body (a Go type); and no_switch=True, for a route that answers even
 //     while its feature is switched off.
@@ -105,6 +105,7 @@ const (
 	requireLogin   = "handlers.Guard.RequireLogin"
 	requireAdmin   = "handlers.Guard.RequireAdmin"
 	requireOwner   = "handlers.Guard.RequireOwner"
+	requireInstanceAdmin = "handlers.Guard.RequireInstanceAdmin"
 	requireSession = "handlers.Guard.RequireSession"
 	requireAPIKey  = "handlers.Guard.RequireAPIKey"
 )
@@ -113,6 +114,7 @@ var guardStatuses = map[string][]int{
 	requireLogin:   { 401 },
 	requireAdmin:   { 401 , 403 },
 	requireOwner:   { 404 },
+	requireInstanceAdmin: { 404 },
 	requireSession: { 401 , 403 },
 	requireAPIKey:  { 401 , 403 },
 	// sameOrigin( message ) refuses what is not JSON from this site's pages.
@@ -543,7 +545,14 @@ var toolKeys = map[string]keyKind{
 
 // The names Python spells them with, and the apidoc constants they are.
 var accessValues = map[string]string{ "SIGNED": "Signed" , "PUBLIC": "Public" , "SESSION_ONLY": "SessionOnly" , "KEY_ONLY": "KeyOnly" }
-var roleValues = map[string]string{ "ADMIN": "Admin" , "OWNER": "Owner" }
+var roleValues = map[string]string{ "ADMIN": "Admin" , "INSTANCE_ADMIN": "InstanceAdmin" , "OWNER": "Owner" }
+
+// sessionRole is a role only a browser session holds: OWNER and
+// INSTANCE_ADMIN.
+func sessionRole( role string ) ( result bool ) {
+	result = role == "Owner" || role == "InstanceAdmin"
+	return
+}
 
 // spelled is how a declaration writes an access or role.
 func spelled( names map[string]string , value string ) ( name string ) {
@@ -784,7 +793,7 @@ func ( declared *route ) readValue( key string , key_at int , src *source ) {
 	case accessKey , roleKey:
 		name := src.readName()
 		allowed , listed := accessValues , "SIGNED, PUBLIC, SESSION_ONLY or KEY_ONLY"
-		if kind == roleKey { allowed , listed = roleValues , "ADMIN or OWNER" }
+		if kind == roleKey { allowed , listed = roleValues , "ADMIN, INSTANCE_ADMIN or OWNER" }
 		value , known := allowed[ name ]
 		if known == false {
 			src.fail( value_at , "%s=%s (%s)" , key , src.text[ value_at : src.at ] + src.wordAfter() , listed )
@@ -920,11 +929,11 @@ func ( loaded *pkg ) check( declared *route , found *problems ) {
 	role , _ := op[ "role" ].( string )
 	line := declared.opLines[ "role" ]
 	if line == 0 { line = declared.line }
-	if role == "Owner" && access != "" && access != "Signed" && access != "SessionOnly" {
-		found.add( declared.file , line , "role=OWNER is a browser session: access=%s cannot go with it" , spelled( accessValues , access ) )
+	if sessionRole( role ) && access != "" && access != "Signed" && access != "SessionOnly" {
+		found.add( declared.file , line , "role=%s is a browser session: access=%s cannot go with it" , spelled( roleValues , role ) , spelled( accessValues , access ) )
 	}
 	if role != "" && access == "Public" { found.add( declared.file , line , "a PUBLIC route has no role" ) }
-	if role == "Owner" && access == "SessionOnly" { found.add( declared.file , line , "role=OWNER is session-only already: leave access out" ) }
+	if sessionRole( role ) && access == "SessionOnly" { found.add( declared.file , line , "role=%s is session-only already: leave access out" , spelled( roleValues , role ) ) }
 	declared.checkBulk( found )
 	if declared.tool != nil {
 		values := declared.tool.values
@@ -1342,6 +1351,8 @@ func ( declared *route ) guards( switches map[string]bool ) ( guards []string , 
 		who = requireAdmin
 	case role == "Owner":
 		who = requireOwner
+	case role == "InstanceAdmin":
+		who = requireInstanceAdmin
 	default:
 		who = requireLogin
 	}
@@ -1353,7 +1364,7 @@ func ( declared *route ) guards( switches map[string]bool ) ( guards []string , 
 		guards = append( guards , requireAdmin )
 		add( guardStatuses[ requireAdmin ]... )
 	}
-	if access == "SessionOnly" && role != "Owner" {
+	if access == "SessionOnly" && sessionRole( role ) == false {
 		guards = append( guards , requireSession )
 		add( guardStatuses[ requireSession ]... )
 	}
@@ -1522,7 +1533,7 @@ func ( declared *route ) opLiteral( method string , switches map[string]bool , i
 		if value , ok := op[ key.name ].( string ); ok { add( key.field , strconv.Quote( value ) ) }
 	}
 	if value , ok := op[ "access" ].( string ); ok && value != "Signed" { add( "Access" , "apidoc." + value ) }
-	if op[ "role" ] == "Owner" { add( "Access" , "apidoc.SessionOnly" ) }
+	if sessionRole( fmt.Sprint( op[ "role" ] ) ) { add( "Access" , "apidoc.SessionOnly" ) }
 	if value , ok := op[ "role" ].( string ); ok { add( "Role" , "apidoc." + value ) }
 	if value , ok := op[ "feature" ].( string ); ok { add( "Feature" , strconv.Quote( value ) ) }
 	if value , ok := op[ "mcp_http" ].( string ); ok { add( "MCPHTTP" , strconv.Quote( value ) ) }

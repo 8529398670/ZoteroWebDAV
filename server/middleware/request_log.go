@@ -103,6 +103,7 @@ func recordRequest( c fiber.Ctx , logger *logs.Logger , settings config.LogsConf
 			Referer:  redactReferer( c.Get( fiber.HeaderReferer ) ),
 		},
 		Msg: logs.Truncate( message , 500 ),
+		Scope: security.ScopeFrom( c ),
 	}
 	switch {
 	case status >= 500:

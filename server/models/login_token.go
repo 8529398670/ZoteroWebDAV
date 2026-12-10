@@ -5,6 +5,7 @@ import (
 	fmt "fmt"
 	strconv "strconv"
 	strings "strings"
+	sync "sync"
 	time "time"
 
 	db "zoterowebdav/server/db"
@@ -287,9 +288,19 @@ func IssueLoginLink( store *db.Store , user_id uint64 , options LoginLinkOptions
 	err = store.Write( func( tx *db.Tx ) ( tx_err error ) {
 		target := &User{}
 		if tx_err = tx.Get( db.BucketUsers , encryption.Uint64ToBytes( user_id ) , target ); tx_err != nil { return }
-		if tx_err = mayActOnTx( tx , options.ActorID , target ); tx_err != nil { return }
+		if tx_err = mayActOnTx( tx , options.ActorID , target ); tx_err != nil {
+			if errors.Is( tx_err , ErrOwnerRequired ) == false || controlPortalSignsInTx( tx , options.ActorID , target ) == false { return }
+			tx_err = nil
+		}
 		if target.IsService() {
 			tx_err = ErrServiceAccount
+			return
+		}
+		// The owner seat gets a login link only from the operator: the
+		// control screen's hand-off and the CLI (INST-21, INST-22). Not from
+		// itself, and not from anyone in the instance.
+		if target.IsSeat() && options.ActorID != 0 {
+			tx_err = ErrOwnerSeat
 			return
 		}
 		if _ , tx_err = deletePendingLoginTokens( tx , user_id ); tx_err != nil { return }
@@ -297,7 +308,7 @@ func IssueLoginLink( store *db.Store , user_id uint64 , options LoginLinkOptions
 		return
 	} )
 	if err != nil { return }
-	credential = token_id + "." + secret
+	credential = joinCredential( store , token_id , secret )
 	info = token.Info()
 	return
 }
@@ -320,7 +331,7 @@ func IssueLoginLink( store *db.Store , user_id uint64 , options LoginLinkOptions
 // With two-factor sign-in on, the use is counted when the code is asked for,
 // not when it is entered.
 func RedeemLoginToken( store *db.Store , credential string , rules SignInRules ) ( signed *SignIn , err error ) {
-	token_id , secret , ok := splitCredential( credential )
+	token_id , secret , ok := splitCredential( store , credential )
 	if ok == false {
 		err = ErrLoginTokenInvalid
 		return
@@ -328,6 +339,7 @@ func RedeemLoginToken( store *db.Store , credential string , rules SignInRules )
 
 	found := &LoginToken{}
 	if store.Get( db.BucketLoginTokens , []byte( token_id ) , found ) != nil || found.Usable() == false {
+		dummyCompare( secret )
 		err = ErrLoginTokenInvalid
 		return
 	}
@@ -482,5 +494,41 @@ func PurgeExpiredLoginTokens( store *db.Store ) ( removed int , err error ) {
 			return token.ExpiresAt.IsZero() && token.UsedUp() &&
 				token.UsedAt != nil && now.Sub( *token.UsedAt ) > loginLinkRetention
 		} )
+	return
+}
+
+// dummyHash is compared against when there is no hash to compare with. It
+// never matches anything; only the time it takes matters.
+var (
+	dummyHash     string
+	dummyHashOnce sync.Once
+)
+
+// DummyCompare spends one bcrypt comparison on nothing, so a sign-in refused
+// before any hash was found -- an unknown instance, an unknown link -- costs
+// what one refused by a wrong secret costs (spec INST-15).
+func DummyCompare() {
+	dummyCompare( "-" )
+}
+
+func dummyCompare( value string ) {
+	dummyHashOnce.Do( func() {
+		dummyHash , _ = encryption.BcryptHash( encryption.GenerateURLToken( 24 ) )
+	} )
+	encryption.BcryptCompare( dummyHash , value )
+}
+
+// controlPortalSignsInTx is the one step the ladder (mayActOnTx) allows
+// besides its own rules (portal contract instance_admin_sign_in, spec
+// INST-26): the service account a control key made inside this instance
+// (MadeByControl) may issue a login link for one of its instance admins, so
+// ProjectPortal can open the app for a group's admin more than once. Nothing
+// else: it does not change, disable, revoke or delete an instance admin, and
+// no other admin or service account gets it.
+func controlPortalSignsInTx( tx *db.Tx , actor_id uint64 , target *User ) ( allowed bool ) {
+	if actor_id == 0 || target.IsInstanceAdmin() == false { return }
+	actor := &User{}
+	if tx.Get( db.BucketUsers , encryption.Uint64ToBytes( actor_id ) , actor ) != nil { return }
+	allowed = actor.IsService() && actor.MadeByControl && actor.Disabled() == false
 	return
 }

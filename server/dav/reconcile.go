@@ -21,25 +21,25 @@ import (
 const leftoverAge = 24 * time.Hour
 
 // accountQuota is an account's limit in bytes, 0 for none.
-func ( server *Server ) accountQuota( user_id uint64 ) ( quota int64 , err error ) {
-	account , err := models.GetDAVAccount( server.Store , user_id )
+func ( server *Server ) accountQuota( store *db.Store , user_id uint64 ) ( quota int64 , err error ) {
+	account , err := models.GetDAVAccount( store , user_id )
 	if err != nil { return }
 	quota = account.QuotaFor( server.cfg().WebDAV.DefaultQuotaBytes )
 	return
 }
 
 // reindex reads an account's zotero/ folder into the attachment index.
-func ( server *Server ) reindex( user_id uint64 ) ( err error ) {
-	rows , err := server.scanZotero( user_id )
+func ( server *Server ) reindex( store *db.Store , user_id uint64 ) ( err error ) {
+	rows , err := server.scanZotero( store , user_id )
 	if err != nil { return }
-	err = models.ReplaceDAVAttachments( server.Store , user_id , rows )
+	err = models.ReplaceDAVAttachments( store , user_id , rows )
 	return
 }
 
 // scanZotero is the attachment index as the zotero/ folder has it.
-func ( server *Server ) scanZotero( user_id uint64 ) ( rows []*models.DAVAttachment , err error ) {
+func ( server *Server ) scanZotero( store *db.Store , user_id uint64 ) ( rows []*models.DAVAttachment , err error ) {
 	rows = []*models.DAVAttachment{}
-	folder := filepath.Join( server.Root( user_id ) , "zotero" )
+	folder := filepath.Join( server.Root( store , user_id ) , "zotero" )
 	entries , err := os.ReadDir( folder )
 	if errors.Is( err , os.ErrNotExist ) {
 		err = nil
@@ -67,7 +67,7 @@ func ( server *Server ) scanZotero( user_id uint64 ) ( rows []*models.DAVAttachm
 			found := row( match[ 1 ] )
 			found.HasZip , found.ZipSize = true , plainInfo( full , info ).Size()
 		case "prop":
-			raw , read_err := server.readSmall( full )
+			raw , read_err := server.readSmall( store , full )
 			if read_err != nil { continue }
 			mtime , md5 , parse_err := models.ParseZoteroProp( raw )
 			if parse_err != nil { continue }
@@ -79,38 +79,45 @@ func ( server *Server ) scanZotero( user_id uint64 ) ( rows []*models.DAVAttachm
 }
 
 // readSmall reads a small file whole, decrypted.
-func ( server *Server ) readSmall( full string ) ( raw []byte , err error ) {
-	file , err := server.openRead( full , "" )
+func ( server *Server ) readSmall( store *db.Store , full string ) ( raw []byte , err error ) {
+	file , err := server.openRead( store , full , "" )
 	if err != nil { return }
 	defer file.Close()
 	raw , err = io.ReadAll( io.LimitReader( file , headKeep ) )
 	return
 }
 
-// Reconcile is the dav-reconcile job: for every account it counts the folder
-// and its trash afresh, rebuilds the attachment index, and removes uploads a
-// crash left behind and trash past webdav.trash_days. It removes the folders
-// of accounts that no longer exist, which is how a deleted account's files go.
-func ( server *Server ) Reconcile() ( note string , err error ) {
+// Reconcile is the dav-reconcile job, for one instance: for every account it
+// counts the folder and its trash afresh, rebuilds the attachment index, and
+// removes uploads a crash left behind and trash past webdav.trash_days. It
+// removes the folders of accounts that no longer exist, which is how a
+// deleted account's files go. It runs once per instance (jobs.PerScope); in
+// control.db, which has no WebDAV accounts, it does nothing, since every
+// folder there would look like a deleted account's.
+func ( server *Server ) Reconcile( store *db.Store ) ( note string , err error ) {
+	if store.Scope() == models.ControlScope {
+		note = "no WebDAV in control"
+		return
+	}
 	cfg := server.cfg()
-	accounts , err := models.ListDAVAccounts( server.Store )
+	accounts , err := models.ListDAVAccounts( store )
 	if err != nil { return }
 	leftovers , trashed , gone := 0 , 0 , 0
 	var problems []error
 	for _ , account := range accounts {
-		root := server.Root( account.ID )
+		root := server.Root( store , account.ID )
 		leftovers += removeLeftovers( root )
-		trashed += server.purgeTrash( account.ID , time.Duration( cfg.WebDAV.TrashDays ) * 24 * time.Hour )
-		used := treeSize( root ) + treeSize( server.TrashRoot( account.ID ) )
-		if set_err := server.setUsage( account.ID , used ); set_err != nil && errors.Is( set_err , db.ErrNotFound ) == false {
+		trashed += server.purgeTrash( store , account.ID , time.Duration( cfg.WebDAV.TrashDays ) * 24 * time.Hour )
+		used := treeSize( root ) + treeSize( server.TrashRoot( store , account.ID ) )
+		if set_err := server.setUsage( store , account.ID , used ); set_err != nil && errors.Is( set_err , db.ErrNotFound ) == false {
 			problems = append( problems , set_err )
 		}
-		if index_err := server.reindex( account.ID ); index_err != nil {
+		if index_err := server.reindex( store , account.ID ); index_err != nil {
 			problems = append( problems , fmt.Errorf( "account %d: %w" , account.ID , index_err ) )
 		}
 	}
-	for _ , parent := range []string{ cfg.WebDAV.Dir , cfg.WebDAV.TrashDir } {
-		removed , gone_err := server.removeGone( parent )
+	for _ , parent := range []string{ Dir( store ) , TrashDir( store ) } {
+		removed , gone_err := server.removeGone( store , parent )
 		gone += removed
 		if gone_err != nil { problems = append( problems , gone_err ) }
 	}
@@ -135,21 +142,24 @@ func removeLeftovers( root string ) ( removed int ) {
 // removeGone removes the folders under parent named for a library id that
 // has neither a library nor a user any more (a deleted library, or a deleted
 // account's).
-func ( server *Server ) removeGone( parent string ) ( removed int , err error ) {
+func ( server *Server ) removeGone( store *db.Store , parent string ) ( removed int , err error ) {
 	entries , err := os.ReadDir( parent )
+	if errors.Is( err , os.ErrNotExist ) {
+		// An instance nobody has used WebDAV in yet.
+		err = nil
+		return
+	}
 	if err != nil { return }
 	for _ , entry := range entries {
 		user_id , parse_err := strconv.ParseUint( entry.Name() , 10 , 64 )
 		if parse_err != nil || entry.IsDir() == false { continue }
-		if _ , get_err := models.GetDAVAccount( server.Store , user_id ); errors.Is( get_err , db.ErrNotFound ) == false { continue }
-		if _ , get_err := models.GetUser( server.Store , user_id ); errors.Is( get_err , db.ErrNotFound ) == false { continue }
+		if _ , get_err := models.GetDAVAccount( store , user_id ); errors.Is( get_err , db.ErrNotFound ) == false { continue }
+		if _ , get_err := models.GetUser( store , user_id ); errors.Is( get_err , db.ErrNotFound ) == false { continue }
 		if remove_err := os.RemoveAll( filepath.Join( parent , entry.Name() ) ); remove_err != nil {
 			err = errors.Join( err , remove_err )
 			continue
 		}
-		server.mu.Lock()
-		delete( server.users , user_id )
-		server.mu.Unlock()
+		server.forget( store , user_id )
 		removed += 1
 	}
 	return

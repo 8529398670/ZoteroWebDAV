@@ -58,8 +58,8 @@ func cleanCode( code string ) ( result string ) {
 	return
 }
 
-func matchesTOTP( encrypted_secret string , code string , after_step uint64 , secret_key string ) ( step uint64 , ok bool , err error ) {
-	secret , err := encryption.ChaChaDecryptBase64String( encryption.SubKey( secret_key , encryption.PurposeTOTP ) , encrypted_secret )
+func matchesTOTP( encrypted_secret string , code string , after_step uint64 , root string ) ( step uint64 , ok bool , err error ) {
+	secret , err := encryption.ChaChaDecryptBase64String( encryption.SubKey( root , encryption.PurposeTOTP ) , encrypted_secret )
 	if err != nil { return }
 	step , ok , err = encryption.TOTPMatch( secret , code , time.Now().Unix() , after_step )
 	return
@@ -79,7 +79,7 @@ func isDigits( code string ) ( result bool ) {
 //
 // It changes the user it is given, so the caller decides when that is stored
 // -- in the transaction that does whatever the code was for.
-func checkCode( user *User , code string , secret_key string ) ( method string , err error ) {
+func checkCode( user *User , code string , root string ) ( method string , err error ) {
 	code = cleanCode( code )
 	if code == "" {
 		err = ErrWrongCode
@@ -87,7 +87,7 @@ func checkCode( user *User , code string , secret_key string ) ( method string ,
 	}
 
 	if len( code ) == encryption.TOTPDigits && isDigits( code ) {
-		step , ok , match_err := matchesTOTP( user.TOTPSecret , code , user.TOTPLastStep , secret_key )
+		step , ok , match_err := matchesTOTP( user.TOTPSecret , code , user.TOTPLastStep , root )
 		if match_err != nil {
 			err = match_err
 			return
@@ -122,9 +122,9 @@ func checkCode( user *User , code string , secret_key string ) ( method string ,
 
 // StartTwoFactorSetup makes a secret for the person to add to their app, and
 // holds it until they prove it worked. Starting again replaces it.
-func StartTwoFactorSetup( store *db.Store , user_id uint64 , secret_key string ) ( secret string , err error ) {
+func StartTwoFactorSetup( store *db.Store , user_id uint64 ) ( secret string , err error ) {
 	new_secret := encryption.TOTPNewSecret()
-	encrypted , err := encryption.ChaChaEncryptString( encryption.SubKey( secret_key , encryption.PurposeTOTP ) , new_secret )
+	encrypted , err := encryption.ChaChaEncryptString( encryption.SubKey( store.Root() , encryption.PurposeTOTP ) , new_secret )
 	if err != nil { return }
 	err = store.UpdateValue( db.BucketUsers , encryption.Uint64ToBytes( user_id ) ,
 		func() any { return &User{} } ,
@@ -132,6 +132,10 @@ func StartTwoFactorSetup( store *db.Store , user_id uint64 , secret_key string )
 			user := item.( *User )
 			if user.IsService() {
 				mutate_err = ErrServiceAccount
+				return
+			}
+			if user.IsSeat() {
+				mutate_err = ErrOwnerSeat
 				return
 			}
 			if user.TwoFactorOn() {
@@ -149,7 +153,7 @@ func StartTwoFactorSetup( store *db.Store , user_id uint64 , secret_key string )
 // secret. It returns the recovery codes -- the only time they exist in
 // readable form. Every session of the account but keep_session_id (the one
 // asking) ends with it.
-func ConfirmTwoFactorSetup( store *db.Store , user_id uint64 , code string , secret_key string , keep_session_id string ) ( codes []string , err error ) {
+func ConfirmTwoFactorSetup( store *db.Store , user_id uint64 , code string , keep_session_id string ) ( codes []string , err error ) {
 	new_codes := make( []string , RecoveryCodeCount )
 	hashes := make( []string , RecoveryCodeCount )
 	for index := range new_codes {
@@ -168,7 +172,7 @@ func ConfirmTwoFactorSetup( store *db.Store , user_id uint64 , code string , sec
 			tx_err = ErrWrongCode
 			return
 		}
-		step , ok , match_err := matchesTOTP( user.TOTPPending , cleanCode( code ) , 0 , secret_key )
+		step , ok , match_err := matchesTOTP( user.TOTPPending , cleanCode( code ) , 0 , store.Root() )
 		if match_err != nil {
 			tx_err = match_err
 			return
@@ -202,7 +206,7 @@ func clearTwoFactor( user *User ) {
 
 // DisableTwoFactor turns 2FA off, which takes a valid code: a stolen session
 // must not be able to remove it.
-func DisableTwoFactor( store *db.Store , user_id uint64 , code string , secret_key string ) ( err error ) {
+func DisableTwoFactor( store *db.Store , user_id uint64 , code string ) ( err error ) {
 	err = store.UpdateValue( db.BucketUsers , encryption.Uint64ToBytes( user_id ) ,
 		func() any { return &User{} } ,
 		func( item any ) ( mutate_err error ) {
@@ -211,7 +215,7 @@ func DisableTwoFactor( store *db.Store , user_id uint64 , code string , secret_k
 				mutate_err = ErrTwoFactorOff
 				return
 			}
-			if _ , mutate_err = checkCode( user , code , secret_key ); mutate_err != nil { return }
+			if _ , mutate_err = checkCode( user , code , store.Root() ); mutate_err != nil { return }
 			clearTwoFactor( user )
 			return
 		} )

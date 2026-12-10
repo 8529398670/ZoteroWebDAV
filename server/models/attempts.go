@@ -22,6 +22,13 @@ import (
 // finished ones: twenty at once still get max_failures evaluated, no more.
 // Checking Locked and calling Record afterwards has exactly that race, which
 // is why the routes do not.
+// ScopedID is an account in one scope, the key guess limiters count by:
+// account ids repeat across instances (spec INST-10).
+type ScopedID struct {
+	Scope string
+	ID    uint64
+}
+
 type AttemptGuard[ K comparable ] struct {
 	mu           sync.Mutex
 	max_failures int

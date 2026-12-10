@@ -70,7 +70,7 @@ func TestUploadPiecesInAnyOrder( t *testing.T ) {
 	offset , body := piece( 1 )
 	if status , reply = sendPiece( t , alice , offset , body ); status != fiber.StatusOK || reply[ "received" ] != float64( size ) { t.Fatalf( "middle %d %v" , status , reply ) }
 
-	state := importFor( fixture.alice.ID )
+	state := importFor( fixture.store , fixture.alice.ID )
 	state.mu.Lock()
 	path := state.upload.path
 	state.mu.Unlock()
@@ -94,7 +94,7 @@ func TestImportKeepsOwnKeys( t *testing.T ) {
 		library := zotio.NewLibrary()
 		library.OwnKeys = own
 		library.Items = []zotio.Item{ article( key ) }
-		fixture.handlers.runImport( user , importFor( user ) , "replace" , func() ( *zotio.Library , func() , error ) {
+		fixture.handlers.runImport( fixture.store , func() {} , user , importFor( fixture.store , user ) , "replace" , func() ( *zotio.Library , func() , error ) {
 			return library , func() {} , nil
 		} )
 		records , err := models.ListLibrary( fixture.store , user , models.LibraryKindItem )

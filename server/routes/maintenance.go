@@ -44,7 +44,7 @@ func ( handlers *Handlers ) Maintenance( c fiber.Ctx ) ( err error ) {
 func ( handlers *Handlers ) ownerSession( c fiber.Ctx ) ( result bool ) {
 	actor := security.ActorFrom( c )
 	if actor == nil || actor.Session == nil { return }
-	owner_id , err := models.OwnerID( handlers.Store )
+	owner_id , err := models.OwnerID( handlers.store( c ) )
 	result = err == nil && actor.User.ID == owner_id
 	return
 }

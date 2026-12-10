@@ -11,6 +11,7 @@ import (
 	strings "strings"
 	time "time"
 
+	db "zoterowebdav/server/db"
 	encryption "zoterowebdav/server/encryption"
 )
 
@@ -58,7 +59,7 @@ func plainInfo( full string , info os.FileInfo ) ( result os.FileInfo ) {
 }
 
 // openRead opens a file or folder for reading.
-func ( server *Server ) openRead( full string , rel string ) ( file *readFile , err error ) {
+func ( server *Server ) openRead( store *db.Store , full string , rel string ) ( file *readFile , err error ) {
 	handle , err := os.Open( full )
 	if err != nil { return }
 	info , err := handle.Stat()
@@ -70,7 +71,7 @@ func ( server *Server ) openRead( full string , rel string ) ( file *readFile , 
 	if info.Mode().IsRegular() == false { return }
 	head := make( []byte , 8 )
 	if read , _ := handle.ReadAt( head , 0 ); encryption.IsSegmented( head[ :read ] ) == false { return }
-	master , err := server.MasterKey()
+	master , err := server.MasterKey( store )
 	if err != nil {
 		handle.Close()
 		file = nil
@@ -200,8 +201,8 @@ type writeFile struct {
 func ( fs *userFS ) newWriteFile( full string , rel string , put *putState ) ( file *writeFile , err error ) {
 	cfg := fs.server.cfg()
 	file = &writeFile{ fs: fs , full: full , rel: rel , put: put , maxSize: cfg.WebDAV.MaxFileBytes , allowance: -1 , started: time.Now() }
-	if account , account_err := fs.server.accountQuota( fs.userID ); account_err == nil && account > 0 {
-		file.allowance = account - fs.server.usedBytes( fs.userID , fs.state )
+	if account , account_err := fs.server.accountQuota( fs.store , fs.userID ); account_err == nil && account > 0 {
+		file.allowance = account - fs.server.usedBytes( fs.store , fs.userID , fs.state )
 		if existing , stat_err := os.Lstat( full ); stat_err == nil { file.allowance += existing.Size() }
 	}
 	temp , err := os.CreateTemp( filepath.Dir( full ) , reservedPrefix + "upload-*" )
@@ -213,7 +214,7 @@ func ( fs *userFS ) newWriteFile( full string , rel string , put *putState ) ( f
 	file.buffered = bufio.NewWriterSize( temp , 256 * 1024 )
 	file.sink = file.buffered
 	if cfg.WebDAV.EncryptAtRest {
-		master , key_err := fs.server.MasterKey()
+		master , key_err := fs.server.MasterKey( fs.store )
 		if key_err == nil {
 			file.segments , key_err = encryption.NewSegmentWriter( file.buffered , master )
 		}
@@ -292,7 +293,7 @@ func ( file *writeFile ) Close() ( err error ) {
 		err = fmt.Errorf( "could not put the file in place: %w" , err )
 		return
 	}
-	file.fs.server.addUsage( file.fs.userID , file.fs.state , info.Size() - previous )
+	file.fs.server.addUsage( file.fs.store , file.fs.userID , file.fs.state , info.Size() - previous )
 	file.fs.noteWritten( file.rel , file.written , file.head )
 	return
 }

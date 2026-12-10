@@ -15,9 +15,9 @@ import (
 
 // logUser is the Actor for an account named by id, for an entry made before
 // the request has an actor of its own (a sign-in).
-func ( handlers *Handlers ) logUser( user_id uint64 , method string ) ( actor *logs.Actor ) {
+func ( handlers *Handlers ) logUser( c fiber.Ctx , user_id uint64 , method string ) ( actor *logs.Actor ) {
 	actor = &logs.Actor{ UserID: user_id , Method: method }
-	if user , err := models.GetUser( handlers.Store , user_id ); err == nil {
+	if user , err := models.GetUser( handlers.store( c ) , user_id ); err == nil {
 		actor.Name = user.DisplayName
 		actor.Role = user.Role
 	}
@@ -52,6 +52,7 @@ func ( handlers *Handlers ) auditAs( c fiber.Ctx , actor *logs.Actor , kind stri
 		UA:     logs.Truncate( c.Get( fiber.HeaderUserAgent ) , 300 ),
 		Msg:    message,
 		Detail: detail,
+		Scope:  security.ScopeFrom( c ),
 	} )
 }
 

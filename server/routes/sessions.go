@@ -73,16 +73,16 @@ func currentSessionID( c fiber.Ctx ) ( result string ) {
 // )
 func ( handlers *Handlers ) listMySessions( c fiber.Ctx , in *Page ) ( reply *sessionsReply , err error ) {
 	actor := security.ActorFrom( c )
-	sessions , err := models.ListSessionsForUser( handlers.Store , actor.User.ID )
+	sessions , err := models.ListSessionsForUser( handlers.store( c ) , actor.User.ID )
 	if err != nil { return }
 	rows := []sessionRow{}
 	for _ , session := range sessions {
 		rows = append( rows , newSessionRow( session , currentSessionID( c ) ) )
 	}
-	owner_id , err := models.OwnerID( handlers.Store )
+	owner_id , err := models.OwnerID( handlers.store( c ) )
 	if err != nil { return }
 	if actor.User.ID == owner_id {
-		if err = handlers.nameSessionRows( rows ); err != nil { return }
+		if err = handlers.nameSessionRows( c , rows ); err != nil { return }
 	}
 	reply = &sessionsReply{}
 	reply.Sessions , reply.Paged = cutPage( rows , *in )
@@ -91,8 +91,8 @@ func ( handlers *Handlers ) listMySessions( c fiber.Ctx , in *Page ) ( reply *se
 
 // nameSessionRows adds what the owner calls each address. Names are the owner's
 // own notes about people, so they go to the owner and nobody else.
-func ( handlers *Handlers ) nameSessionRows( rows []sessionRow ) ( err error ) {
-	namer , err := models.LoadIPNamer( handlers.Store )
+func ( handlers *Handlers ) nameSessionRows( c fiber.Ctx , rows []sessionRow ) ( err error ) {
+	namer , err := models.LoadIPNamer( handlers.store( c ) )
 	if err != nil { return }
 	for index := range rows {
 		rows[ index ].IPName = namer.Name( rows[ index ].IP )
@@ -107,17 +107,17 @@ func ( handlers *Handlers ) nameSessionRows( rows []sessionRow ) ( err error ) {
 // shows_ip is whether the caller sees addresses: the owner, and the owner's
 // service account (ProjectPortal), which matches people across apps by them.
 func ( handlers *Handlers ) sessionsTarget( c fiber.Ctx , user_id uint64 ) ( shows_ip bool , refused *refusal ) {
-	if _ , get_err := models.GetUser( handlers.Store , user_id ); get_err != nil {
+	if _ , get_err := models.GetUser( handlers.store( c ) , user_id ); get_err != nil {
 		refused = refuse( fiber.StatusNotFound , "no such user" )
 		return
 	}
-	owner_id , owner_err := models.OwnerID( handlers.Store )
+	owner_id , owner_err := models.OwnerID( handlers.store( c ) )
 	if owner_err != nil {
 		refused = internalFailure( owner_err )
 		return
 	}
 	caller := security.UserFrom( c )
-	if refused = actOnRefusal( models.MayActOn( handlers.Store , caller.ID , user_id ) , "see the sessions of" ); refused != nil { return }
+	if refused = actOnRefusal( models.MayActOn( handlers.store( c ) , caller.ID , user_id ) , "see the sessions of" ); refused != nil { return }
 	shows_ip = caller.ID == owner_id || caller.IsService()
 	return
 }
@@ -145,7 +145,7 @@ func ( handlers *Handlers ) listUserSessions( c fiber.Ctx , in *userSessionsRequ
 		err = refused
 		return
 	}
-	sessions , err := models.ListSessionsForUser( handlers.Store , in.UserID )
+	sessions , err := models.ListSessionsForUser( handlers.store( c ) , in.UserID )
 	if err != nil { return }
 	rows := []sessionRow{}
 	for _ , session := range sessions {
@@ -153,10 +153,10 @@ func ( handlers *Handlers ) listUserSessions( c fiber.Ctx , in *userSessionsRequ
 		if shows_ip == false { row.IP = "" }
 		rows = append( rows , row )
 	}
-	owner_id , err := models.OwnerID( handlers.Store )
+	owner_id , err := models.OwnerID( handlers.store( c ) )
 	if err != nil { return }
 	if security.UserFrom( c ).ID == owner_id {
-		if err = handlers.nameSessionRows( rows ); err != nil { return }
+		if err = handlers.nameSessionRows( c , rows ); err != nil { return }
 	}
 	reply = &sessionsReply{}
 	reply.Sessions , reply.Paged = cutPage( rows , in.Page )
@@ -183,7 +183,7 @@ func ( handlers *Handlers ) revokeUserSession( c fiber.Ctx , in *userSessionRequ
 		err = refuse( fiber.StatusBadRequest , "use sign out for this device" )
 		return
 	}
-	revoke_err := models.RevokeSessionAs( handlers.Store , in.UserID , security.UserFrom( c ).ID , in.SessionID )
+	revoke_err := models.RevokeSessionAs( handlers.store( c ) , in.UserID , security.UserFrom( c ).ID , in.SessionID )
 	switch {
 	case errors.Is( revoke_err , models.ErrSessionNotFound ):
 		err = refuse( fiber.StatusNotFound , "not found" )
@@ -221,7 +221,7 @@ func ( handlers *Handlers ) labelMySession( c fiber.Ctx , in *labelSessionReques
 		err = refuse( fiber.StatusBadRequest , "a device name can be at most 80 characters" )
 		return
 	}
-	label_err := models.LabelSession( handlers.Store , security.UserFrom( c ).ID , in.SessionID , in.Label , in.Expect )
+	label_err := models.LabelSession( handlers.store( c ) , security.UserFrom( c ).ID , in.SessionID , in.Label , in.Expect )
 	var stale *models.RenameConflictError
 	switch {
 	case errors.As( label_err , &stale ):
@@ -253,7 +253,7 @@ func ( handlers *Handlers ) revokeMySession( c fiber.Ctx , in *sessionIDPath ) (
 		err = refuse( fiber.StatusBadRequest , "use sign out for this device" )
 		return
 	}
-	revoke_err := models.RevokeSession( handlers.Store , security.UserFrom( c ).ID , in.SessionID )
+	revoke_err := models.RevokeSession( handlers.store( c ) , security.UserFrom( c ).ID , in.SessionID )
 	switch {
 	case errors.Is( revoke_err , models.ErrSessionNotFound ):
 		err = refuse( fiber.StatusNotFound , "not found" )
@@ -279,7 +279,7 @@ type removedReply struct {
 //     tag="Account", feature="sessions",
 // )
 func ( handlers *Handlers ) revokeMyOtherSessions( c fiber.Ctx , in *apidoc.None ) ( reply *removedReply , err error ) {
-	removed , err := models.RevokeOtherSessions( handlers.Store , security.UserFrom( c ).ID , currentSessionID( c ) )
+	removed , err := models.RevokeOtherSessions( handlers.store( c ) , security.UserFrom( c ).ID , currentSessionID( c ) )
 	if err != nil { return }
 	handlers.audit( c , logs.KindAuth , "sessions_revoked" , fiber.Map{ "removed": removed } )
 	reply = &removedReply{ Ok: true , Removed: removed }

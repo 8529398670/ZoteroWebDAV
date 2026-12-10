@@ -4,13 +4,13 @@ import (
 	errors "errors"
 	flag "flag"
 	fmt "fmt"
-	os "os"
 	strings "strings"
 
 	config "zoterowebdav/server/config"
 	control "zoterowebdav/server/control"
 	dav "zoterowebdav/server/dav"
 	db "zoterowebdav/server/db"
+	instances "zoterowebdav/server/instances"
 	models "zoterowebdav/server/models"
 )
 
@@ -86,9 +86,6 @@ func commandDAVSetName( back backend , cfg *config.Config , arguments []string )
 	}
 	account , err := back.SetDAVName( *user_id , *name )
 	if err != nil { return }
-	if root_err := os.MkdirAll( dav.ZoteroFolder( cfg.WebDAV.Dir , account.LibraryID ) , 0o700 ); root_err != nil {
-		fmt.Fprintf( os.Stderr , "warning: could not create the folder yet: %v\n" , root_err )
-	}
 	fmt.Printf( "#%d %q is %s at %s/%s/ (Zotero: enter %s/%s)\n" , account.UserID , account.DisplayName , account.Name , cfg.WebDAV.BaseURL() , account.Name , strings.TrimPrefix( strings.TrimPrefix( cfg.WebDAV.BaseURL() , "https://" ) , "http://" ) , account.Name )
 	return
 }
@@ -122,17 +119,15 @@ func commandDAVCreateLibrary( back backend , cfg *config.Config , arguments []st
 	}
 	account , err := back.CreateDAVLibrary( *user_id , *name , *label )
 	if err != nil { return }
-	if root_err := os.MkdirAll( dav.ZoteroFolder( cfg.WebDAV.Dir , account.LibraryID ) , 0o700 ); root_err != nil {
-		fmt.Fprintf( os.Stderr , "warning: could not create the folder yet: %v\n" , root_err )
-	}
 	fmt.Printf( "library #%d %s for #%d %q at %s/%s/ -- make it an app password with dav-create-password -library %s\n" , account.LibraryID , account.Name , account.UserID , account.DisplayName , cfg.WebDAV.BaseURL() , account.Name , account.Name )
 	return
 }
 
-// commandDAVConvert rewrites every WebDAV file encrypted, or decrypted. It
-// needs the server stopped: it holds the database for the master key, and a
-// file must not be written while it is being rewritten.
-func commandDAVConvert( cfg *config.Config , arguments []string ) ( err error ) {
+// commandDAVConvert rewrites every WebDAV file encrypted, or decrypted, in
+// every active instance or the one --instance names, each with its own
+// master key. It needs the server stopped: it holds the databases for the
+// master keys, and a file must not be written while it is being rewritten.
+func commandDAVConvert( cfg *config.Config , scope string , arguments []string ) ( err error ) {
 	set := flag.NewFlagSet( "dav-convert" , flag.ExitOnError )
 	to := set.String( "to" , "" , "encrypted or plain" )
 	yes := set.Bool( "yes" , false , "really rewrite every file" )
@@ -145,16 +140,44 @@ func commandDAVConvert( cfg *config.Config , arguments []string ) ( err error ) 
 		err = errors.New( "this rewrites every WebDAV file -- add -yes to go ahead" )
 		return
 	}
-	store , err := db.Open( cfg )
+	if scope == instances.ControlScope {
+		err = errors.New( "WebDAV files live in instances: name one with --instance <id>, or leave it out for all of them" )
+		return
+	}
+	manager , err := instances.Open( cfg )
 	if err != nil {
 		if db.IsLocked( err ) { err = errors.New( "the server is running -- stop it first" ) }
 		return
 	}
-	defer store.Close()
-	master , err := models.DAVMasterKey( store , cfg.SecretKey )
-	if err != nil { return }
-	result , err := dav.Convert( cfg.WebDAV.Dir , master , *to == "encrypted" )
-	fmt.Printf( "%d files rewritten as %s, %d already were\n" , result.Converted , *to , result.Skipped )
+	defer manager.Close()
+	ids := []string{}
+	for _ , instance := range manager.Active() {
+		if scope == "" || scope == instance.IID { ids = append( ids , instance.IID ) }
+	}
+	if len( ids ) == 0 {
+		err = fmt.Errorf( "no active instance %s" , scope )
+		return
+	}
+	for _ , iid := range ids {
+		store , release , acquire_err := manager.Acquire( iid )
+		if acquire_err != nil {
+			err = fmt.Errorf( "instance %s: %w" , iid , acquire_err )
+			return
+		}
+		master , key_err := models.DAVMasterKey( store )
+		if key_err != nil {
+			release()
+			err = fmt.Errorf( "instance %s: %w" , iid , key_err )
+			return
+		}
+		result , convert_err := dav.Convert( dav.Dir( store ) , master , *to == "encrypted" )
+		release()
+		fmt.Printf( "instance %s: %d files rewritten as %s, %d already were\n" , iid , result.Converted , *to , result.Skipped )
+		if convert_err != nil {
+			err = fmt.Errorf( "instance %s: %w" , iid , convert_err )
+			return
+		}
+	}
 	if err == nil && ( *to == "encrypted" ) != cfg.WebDAV.EncryptAtRest {
 		fmt.Printf( "note: webdav.encrypt_at_rest is %v, so new files will still be written %s\n" , cfg.WebDAV.EncryptAtRest , map[bool]string{ true: "encrypted" , false: "plain" }[ cfg.WebDAV.EncryptAtRest ] )
 	}

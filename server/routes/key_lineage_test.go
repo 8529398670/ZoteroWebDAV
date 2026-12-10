@@ -35,16 +35,18 @@ func keyBornSession( t *testing.T , fixture *authFixture , key string ) ( client
 // and its once-and-15-minutes cap.
 func TestAKeyCannotReissueItsOwnLoginLink( t *testing.T ) {
 	fixture := newAuthFixture( t )
-	key , stored , err := models.IssueAPIKey( fixture.store , fixture.owner.ID , "script" , models.RoleAdmin , 0 )
+	// An admin of the instance: its seat gets login links only from control.
+	pia , _ := models.CreateUser( fixture.store , "Pia" , models.RoleAdmin )
+	key , stored , err := models.IssueAPIKey( fixture.store , pia.ID , "script" , models.RoleAdmin , 0 )
 	if err != nil { t.Fatal( err ) }
-	own := "/api/admin/users/" + idText( fixture.owner.ID ) + "/reissue-login"
+	own := "/api/admin/users/" + idText( pia.ID ) + "/reissue-login"
 	forever := fiber.Map{ "max_uses": 0 , "expires_in_minutes": 0 }
 
 	status , reply := fixture.withKey( t , key , http.MethodPost , own , forever )
 	if status != fiber.StatusForbidden { t.Fatalf( "a key without sign-in links reissued its own: %d %v" , status , reply ) }
 
 	// Allowed to sign in, it gets what /api/account/login-link gives a key.
-	owner := fixture.signIn( t , fixture.owner.ID )
+	owner := fixture.signIn( t , pia.ID )
 	if status , reply = send( t , owner , "/api/keys/" + stored.ID + "/sign-in" , fiber.Map{ "may_sign_in": true } ); status != fiber.StatusOK { t.Fatalf( "%d %v" , status , reply ) }
 	status , reply = fixture.withKey( t , key , http.MethodPost , own , forever )
 	if status != fiber.StatusOK || reply[ "max_uses" ] != float64( 1 ) || reply[ "expires_in_seconds" ].( float64 ) > 15 * 60 {

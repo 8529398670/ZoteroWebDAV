@@ -100,7 +100,7 @@ func changeDAVAttachment( store *db.Store , library_id uint64 , key string , cha
 		tx_err = tx.Put( db.BucketDAVAttachments , attachmentKey( library_id , key ) , row )
 		return
 	} )
-	if err == nil { libraryChanged( library_id , true ) }
+	if err == nil { libraryChanged( store , library_id , true ) }
 	return
 }
 
@@ -187,7 +187,7 @@ func ReplaceDAVAttachments( store *db.Store , library_id uint64 , rows []*DAVAtt
 		}
 		return
 	} )
-	if err == nil && changed { libraryChanged( library_id , true ) }
+	if err == nil && changed { libraryChanged( store , library_id , true ) }
 	return
 }
 
@@ -208,6 +208,6 @@ func MoveDAVAttachment( store *db.Store , library_id uint64 , from string , to s
 		tx_err = tx.Delete( db.BucketDAVAttachments , attachmentKey( library_id , from ) )
 		return
 	} )
-	if err == nil { libraryChanged( library_id , true ) }
+	if err == nil { libraryChanged( store , library_id , true ) }
 	return
 }

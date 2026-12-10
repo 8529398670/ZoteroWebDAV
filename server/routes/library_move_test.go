@@ -16,7 +16,6 @@ import (
 // taken key is refused while the rest go; a dry run changes nothing.
 func TestMoveItems( t *testing.T ) {
 	fixture := libraryFixture( t )
-	fixture.cfg.WebDAV.Dir = t.TempDir()
 	alice := fixture.signIn( t , fixture.alice.ID )
 	library := fixture.alice.ID
 	put := func( key string , data fiber.Map ) {
@@ -29,7 +28,7 @@ func TestMoveItems( t *testing.T ) {
 	put( "TAKEN001" , fiber.Map{ "itemType": "book" , "title": "Taken" } )
 	put( "MADE0002" , fiber.Map{ "itemType": "book" , "title": "Clashes" } )
 
-	folder := filepath.Join( fixture.handlers.DAV.Root( library ) , "zotero" )
+	folder := filepath.Join( fixture.handlers.DAV.Root( fixture.store , library ) , "zotero" )
 	os.MkdirAll( folder , 0o700 )
 	os.WriteFile( filepath.Join( folder , "MADEPDF1.zip" ) , []byte( "zip" ) , 0o600 )
 	prop := models.ZoteroProp( 1600000000000 , "0123456789abcdef0123456789abcdef" )

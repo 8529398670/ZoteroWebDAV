@@ -28,6 +28,7 @@ import (
 	fmt "fmt"
 	os "os"
 	filepath "path/filepath"
+	strings "strings"
 	time "time"
 
 	backup "zoterowebdav/server/backup"
@@ -35,6 +36,7 @@ import (
 	config "zoterowebdav/server/config"
 	control "zoterowebdav/server/control"
 	db "zoterowebdav/server/db"
+	instances "zoterowebdav/server/instances"
 	logs "zoterowebdav/server/logs"
 	models "zoterowebdav/server/models"
 	rotate "zoterowebdav/server/rotate"
@@ -43,7 +45,11 @@ import (
 const usage = `manage -- account administration for ZoteroWebDAV
 
 Usage:
-  bootstrap-admin -name "Ada"        create the first admin + login link
+  list-instances                     id, name, status of every instance
+  migrate-instances [--dry-run]      move a server from before instances into one (server stopped)
+  restore-instance -from path -yes [-instance id] [-key-file path]
+                                     put one instance's export back; the others keep serving
+  bootstrap-admin -name "Ada"        create the first owner-level admin + login link (the "c" account)
   create-login    -name "Grace" -role user [-uses 5|unlimited] [-expires 7d|never]
   reissue-login   -user-id 3 [-uses 5|unlimited] [-expires 7d|never]
                                      fresh link for an existing user; once and
@@ -77,7 +83,8 @@ Usage:
   dav-create-password -user-id 3 -name "Zotero laptop" [-library ada-work] [-days 0]
                                      an app password for one library, shown once
   dav-convert     -to encrypted|plain -yes
-                                     rewrite every WebDAV file encrypted or plain;
+                                     rewrite every WebDAV file encrypted or plain, in
+                                     every instance or the one --instance names;
                                      the server must be stopped
   paths                              where this app keeps its state
   logs            [-day 2026-11-02] [-q "status:5xx"] [-limit 50]
@@ -101,6 +108,13 @@ backup made under an older key needs -key-file, naming that key.
 rotate-key re-encrypts the database, two-factor secrets and the activity log,
 and everyone has to sign in again. The old key stays as
 secret.key.retired-<time>, because every backup made before it still needs it.
+
+Global flag, before or after the command name:
+  --instance <id>                    which instance's accounts a command acts on.
+                                     Needed for the account commands when there is more than one
+                                     instance; --instance c is the owner's own account.
+                                     bootstrap-admin, transfer-owner, list-instances and
+                                     portal-connect without --instance use the owner's account.
 
 Reachable two ways, identical either way:
   ./zoterowebdav manage list-users     (the single portable binary)
@@ -155,12 +169,15 @@ type backend interface {
 	CreateDAVPassword( user_id uint64 , library string , name string , days int ) ( password control.DAVPasswordResponse , err error )
 	CreateDAVLibrary( user_id uint64 , name string , label string ) ( account control.DAVAccountResponse , err error )
 	AnyAdminExists() ( result bool , err error )
+	ListInstances() ( list []instances.Instance , err error )
 	Close() ( err error )
 	Route() ( description string )
 }
 
 // Run executes one subcommand. arguments is everything after "manage".
 func Run( arguments []string ) ( err error ) {
+	scope , arguments , err := parseScope( arguments )
+	if err != nil { return }
 	if len( arguments ) < 1 {
 		Usage()
 		err = fmt.Errorf( "no command given" )
@@ -197,7 +214,7 @@ func Run( arguments []string ) ( err error ) {
 	// dav-convert rewrites files with the server stopped, holding the
 	// database itself for the master key.
 	if command == "dav-convert" {
-		err = commandDAVConvert( cfg , rest )
+		err = commandDAVConvert( cfg , scope , rest )
 		return
 	}
 	if command == "rotate-key" {
@@ -216,7 +233,33 @@ func Run( arguments []string ) ( err error ) {
 		return
 	}
 
-	back , err := connect( cfg )
+	// "restore-instance" takes its instance from the file, so it needs no
+	// scope: a running server does it, or with none the files are opened here.
+	if command == "restore-instance" {
+		err = commandRestoreInstance( cfg , scope , rest )
+		return
+	}
+
+	// "migrate-instances" works on the files, so the server must be stopped.
+	if command == "migrate-instances" {
+		err = commandMigrateInstances( cfg , rest )
+		return
+	}
+
+	// The owner's account lives in control.db, so these never take their
+	// scope from the instance flag's absence.
+	switch command {
+	case "bootstrap-admin" , "transfer-owner" , "list-instances":
+		if scope == "" { scope = instances.ControlScope }
+		if command != "list-instances" && scope != instances.ControlScope {
+			err = fmt.Errorf( "%s acts on the owner's account, so it takes no --instance other than c" , command )
+			return
+		}
+	case "portal-connect":
+		if scope == "" { scope = instances.ControlScope }
+	}
+
+	back , err := connect( cfg , scope )
 	if err != nil { return }
 	defer back.Close()
 
@@ -232,6 +275,8 @@ func Run( arguments []string ) ( err error ) {
 		err = commandCreateLogin( back , cfg , rest )
 	case "reissue-login":
 		err = commandReissueLogin( back , cfg , rest )
+	case "list-instances":
+		err = commandListInstances( back )
 	case "list-users":
 		err = commandListUsers( back )
 	case "set-disabled":
@@ -273,16 +318,42 @@ func Run( arguments []string ) ( err error ) {
 	return
 }
 
+// parseScope takes --instance <id> (or --instance=<id>) out of the
+// arguments, wherever it stands, so no command has to know about it.
+func parseScope( arguments []string ) ( scope string , rest []string , err error ) {
+	rest = []string{}
+	for index := 0; index < len( arguments ); index++ {
+		argument := arguments[ index ]
+		switch {
+		case argument == "--instance" || argument == "-instance":
+			if index + 1 >= len( arguments ) {
+				err = fmt.Errorf( "--instance needs an instance id, or c for the owner's own account" )
+				return
+			}
+			index++
+			scope = arguments[ index ]
+		case strings.HasPrefix( argument , "--instance=" ):
+			scope = strings.TrimPrefix( argument , "--instance=" )
+		default:
+			rest = append( rest , argument )
+		}
+	}
+	if scope != "" && scope != instances.ControlScope && instances.ValidIID( scope ) == false {
+		err = fmt.Errorf( "--instance must be an instance id, or c for the owner's own account" )
+	}
+	return
+}
+
 // connect prefers a running server and falls back to the database file.
 //
 // The fallback is not a workaround, it is the point: on a fresh install there
 // is no server yet, and `bootstrap-admin` has to work before anything else
 // exists. The failure message names both routes, because "database is locked"
 // on its own sends people hunting for the wrong problem.
-func connect( cfg *config.Config ) ( back backend , err error ) {
-	client , dial_err := control.Dial( cfg )
+func connect( cfg *config.Config , scope string ) ( back backend , err error ) {
+	client , dial_err := control.Dial( cfg , scope )
 	if dial_err == nil {
-		back = &controlBackend{ client: client , path: cfg.ControlSocketPath }
+		back = &controlBackend{ client: client , path: cfg.ControlSocketPath , scope: scope }
 		return
 	}
 	if errors.Is( dial_err , control.ErrNoServer ) == false {
@@ -290,7 +361,7 @@ func connect( cfg *config.Config ) ( back backend , err error ) {
 		return
 	}
 
-	store , open_err := db.Open( cfg )
+	manager , open_err := instances.Open( cfg )
 	if open_err != nil {
 		// A refused schema or a failed migration has its own message, and
 		// advice about the socket would only send someone the wrong way.
@@ -316,11 +387,29 @@ func connect( cfg *config.Config ) ( back backend , err error ) {
 	// A database written before the owner marker existed gets one here too,
 	// so that the owner rules hold for commands run before the server's
 	// first boot on the new version.
-	if _ , err = models.EnsureOwner( store ); err != nil {
-		store.Close()
+	if _ , err = models.EnsureOwner( manager.Control() ); err != nil {
+		manager.Close()
 		return
 	}
-	back = &directBackend{ store: store , cfg: cfg }
+	store , release , err := control.Resolve( manager , scope )
+	if err != nil {
+		manager.Close()
+		return
+	}
+	back = &directBackend{ manager: manager , store: store , release: release , cfg: cfg , scope: scope }
+	return
+}
+
+// scopeNote says which account space a command is acting in.
+func scopeNote( scope string ) ( note string ) {
+	switch scope {
+	case "":
+		note = ", the only instance"
+	case instances.ControlScope:
+		note = ", the owner's own account (c)"
+	default:
+		note = ", instance " + scope
+	}
 	return
 }
 
@@ -328,10 +417,11 @@ func connect( cfg *config.Config ) ( back backend , err error ) {
 type controlBackend struct {
 	client *control.Client
 	path   string
+	scope  string
 }
 
 func ( b *controlBackend ) Route() ( description string ) {
-	description = fmt.Sprintf( "running server via %s" , b.path )
+	description = fmt.Sprintf( "running server via %s%s" , b.path , scopeNote( b.scope ) )
 	return
 }
 
@@ -376,6 +466,7 @@ func ( b *controlBackend ) DeleteUser( user_id uint64 ) ( removed models.Revoked
 }
 
 func ( b *controlBackend ) TransferOwner( user_id uint64 ) ( user control.UserResponse , err error ) {
+	// The owner lives in control.db whatever the scope this run was given.
 	user , err = b.client.TransferOwner( user_id )
 	return
 }
@@ -415,6 +506,11 @@ func ( b *controlBackend ) Backup( options backup.Options ) ( result backup.Resu
 	return
 }
 
+func ( b *controlBackend ) ListInstances() ( list []instances.Instance , err error ) {
+	list , err = b.client.ListInstances()
+	return
+}
+
 // AnyAdminExists is derived from the user list rather than given its own
 // endpoint. It is asked once, by bootstrap-admin, and a listing is cheap.
 func ( b *controlBackend ) AnyAdminExists() ( result bool , err error ) {
@@ -431,17 +527,21 @@ func ( b *controlBackend ) AnyAdminExists() ( result bool , err error ) {
 
 // directBackend opens the database itself, for when no server is running.
 type directBackend struct {
-	store *db.Store
-	cfg   *config.Config
+	manager *instances.Manager
+	store   *db.Store
+	release func()
+	cfg     *config.Config
+	scope   string
 }
 
 func ( b *directBackend ) Route() ( description string ) {
-	description = fmt.Sprintf( "database directly at %s" , b.cfg.DatabasePath )
+	description = fmt.Sprintf( "database directly in %s%s" , b.cfg.AppDir , scopeNote( b.scope ) )
 	return
 }
 
 func ( b *directBackend ) Close() ( err error ) {
-	err = b.store.Close()
+	b.release()
+	err = b.manager.Close()
 	return
 }
 
@@ -550,12 +650,17 @@ func ( b *directBackend ) DeleteUser( user_id uint64 ) ( removed models.Revoked 
 }
 
 func ( b *directBackend ) TransferOwner( user_id uint64 ) ( user control.UserResponse , err error ) {
-	err = models.TransferOwner( b.store , user_id )
+	control_store := b.manager.Control()
+	err = models.TransferOwner( control_store , user_id )
 	if errors.Is( err , db.ErrNotFound ) {
 		err = fmt.Errorf( "no user with id %d" , user_id )
 	}
 	if err != nil { return }
-	user , err = b.response( user_id , "" )
+	found , err := models.GetUser( control_store , user_id )
+	if err != nil { return }
+	owner_id , err := models.OwnerID( control_store )
+	if err != nil { return }
+	user = fromModel( found , owner_id , "" )
 	return
 }
 
@@ -686,13 +791,18 @@ func ( b *directBackend ) CreateInviteLink( user_id uint64 , label string , max_
 	return
 }
 
+func ( b *directBackend ) ListInstances() ( list []instances.Instance , err error ) {
+	list = b.manager.List()
+	return
+}
+
 func ( b *directBackend ) AnyAdminExists() ( result bool , err error ) {
 	result , err = models.AnyAdminExists( b.store )
 	return
 }
 
 func ( b *directBackend ) Backup( options backup.Options ) ( result backup.Result , err error ) {
-	result , err = backup.Create( b.store , b.cfg , options )
+	result , err = backup.Create( b.manager , b.cfg , options )
 	return
 }
 
@@ -944,7 +1054,7 @@ func commandPaths( cfg *config.Config ) ( err error ) {
 	// takes, so report it here rather than making someone infer it.
 	if cfg.ControlSocketEnabled == false {
 		fmt.Printf( "%-14s %s\n" , "control" , "disabled (server.control_socket: false)" )
-	} else if client , dial_err := control.Dial( cfg ); dial_err == nil {
+	} else if client , dial_err := control.Dial( cfg , "" ); dial_err == nil {
 		client.Close()
 		fmt.Printf( "%-14s %s  (server running)\n" , "control" , cfg.ControlSocketPath )
 	} else {
@@ -966,6 +1076,97 @@ func commandPaths( cfg *config.Config ) ( err error ) {
 		fmt.Println( "secret.key is NOT in the app dir. Back up config.yaml, secret.key and the app" )
 		fmt.Println( "dir together; app.db is unreadable without secret.key." )
 	}
+	return
+}
+
+func commandListInstances( back backend ) ( err error ) {
+	list , err := back.ListInstances()
+	if err != nil { return }
+	if len( list ) == 0 {
+		fmt.Println( "No instances yet." )
+		return
+	}
+	fmt.Printf( "%-14s %-30s %s\n" , "ID" , "NAME" , "STATUS" )
+	for _ , instance := range list {
+		fmt.Printf( "%-14s %-30s %s\n" , instance.IID , instance.Name , instance.Status )
+	}
+	return
+}
+
+// commandRestoreInstance puts one instance's export back (spec INST-38).
+// With the server running, the server does it and every other instance keeps
+// serving; with it stopped, the files are opened here.
+func commandRestoreInstance( cfg *config.Config , scope string , arguments []string ) ( err error ) {
+	set := flag.NewFlagSet( "restore-instance" , flag.ExitOnError )
+	from := set.String( "from" , "" , "the instance export (.tar.gz)" )
+	key_file := set.String( "key-file" , "" , "the secret.key the export was made with, if it is not the current one" )
+	yes := set.Bool( "yes" , false , "confirm: the instance's database and files are replaced" )
+	set.Parse( arguments )
+
+	if *from == "" {
+		err = fmt.Errorf( "-from is required" )
+		return
+	}
+	if *yes == false {
+		err = fmt.Errorf( "restore-instance replaces one instance's database and files; pass -yes to confirm" )
+		return
+	}
+	if scope == instances.ControlScope {
+		err = fmt.Errorf( "restore-instance restores an instance, not the owner's account: --instance names the instance the file holds" )
+		return
+	}
+	options := backup.InstanceRestoreOptions{ IID: scope }
+	// A running server reads the files, and its working directory is not
+	// this one, so the paths are settled here.
+	if options.From , err = filepath.Abs( *from ); err != nil { return }
+	if *key_file != "" {
+		if options.KeyFile , err = filepath.Abs( *key_file ); err != nil { return }
+	}
+
+	var result backup.InstanceRestoreResult
+	client , dial_err := control.Dial( cfg , instances.ControlScope )
+	switch {
+	case dial_err == nil:
+		defer client.Close()
+		fmt.Fprintf( os.Stderr , "[manage] running server via %s\n" , cfg.ControlSocketPath )
+		result , err = client.RestoreInstance( options )
+	case errors.Is( dial_err , control.ErrNoServer ):
+		manager , open_err := instances.Open( cfg )
+		if open_err != nil {
+			err = open_err
+			return
+		}
+		defer manager.Close()
+		fmt.Fprintf( os.Stderr , "[manage] opened %s directly\n" , instances.ControlPath( cfg.AppDir ) )
+		result , err = backup.RestoreInstance( manager , cfg , options )
+	default:
+		err = fmt.Errorf( "control socket error: %w" , dial_err )
+	}
+	if err != nil { return }
+
+	fmt.Printf( "Restored instance %s from the export made %s.\n" , result.Manifest.Instance , result.Manifest.CreatedAt.Format( time.RFC3339 ) )
+	if result.Rekeyed {
+		fmt.Println( "It was made under another key and has been moved onto the current one." )
+	}
+	fmt.Printf( "Its database and files from before: %s\n" , result.Saved )
+	fmt.Println( "Links, keys and sessions are as they were when the export was made: revoke any ended since." )
+	return
+}
+
+// commandMigrateInstances moves a server from before instances into one with
+// a single instance. It works on the files, so it runs with the server
+// stopped and before anything opens the database.
+func commandMigrateInstances( cfg *config.Config , arguments []string ) ( err error ) {
+	set := flag.NewFlagSet( "migrate-instances" , flag.ExitOnError )
+	dry_run := set.Bool( "dry-run" , false , "say what would be moved, and move nothing" )
+	set.Parse( arguments )
+
+	if client , dial_err := control.Dial( cfg , "" ); dial_err == nil {
+		client.Close()
+		err = fmt.Errorf( "the server is running (it answers on %s): stop it before migrating" , cfg.ControlSocketPath )
+		return
+	}
+	err = instances.MoveLegacy( cfg , *dry_run )
 	return
 }
 

@@ -16,7 +16,9 @@ import (
 // the API, never a session -- because it ends up saved in other programs'
 // settings, where it is easier to lose than a browser cookie.
 //
-// It is an API key in all but reach: "<id>.<secret>", the id the bolt key,
+// It is an API key in all but reach: "<scope>.<id>.<secret>" (the instance
+// id, then the bolt key; "<id>.<secret>" from before instances, which works
+// only in the instance that database became, while legacy credentials are on),
 // sha256 of a 256-bit random secret compared in constant time, shown once,
 // revocable, soft-deleted for a short undo. Making and managing one needs a
 // browser session, as for an API key, so one credential cannot mint another.
@@ -128,7 +130,7 @@ func IssueDAVPassword( store *db.Store , user_id uint64 , library_id uint64 , na
 		password = nil
 		return
 	}
-	credential = password_id + "." + secret
+	credential = joinCredential( store , password_id , secret )
 	return
 }
 
@@ -136,7 +138,7 @@ func IssueDAVPassword( store *db.Store , user_id uint64 , library_id uint64 , na
 // wrong shape, unknown, wrong secret, dead, or its account disabled. One
 // answer for every failure, so nothing says which check failed.
 func LoadDAVPassword( store *db.Store , credential string ) ( password *DAVPassword , user *User ) {
-	password_id , secret , ok := splitCredential( credential )
+	password_id , secret , ok := splitCredential( store , credential )
 	if ok == false { return }
 	found := &DAVPassword{}
 	if err := store.Get( db.BucketDAVPasswords , []byte( password_id ) , found ); err != nil {

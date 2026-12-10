@@ -400,7 +400,7 @@ func issueAPIKey( store *db.Store , user_id uint64 , name string , role string ,
 		key = nil
 		return
 	}
-	credential = key_id + "." + secret
+	credential = joinCredential( store , key_id , secret )
 	return
 }
 
@@ -443,7 +443,7 @@ func agentKeyAllowedTx( tx *db.Tx , parent_id string ) ( err error ) {
 // afternoon is a footgun with no security gain -- the check below already
 // refuses the request either way.
 func LoadAPIKey( store *db.Store , credential string ) ( key *APIKey , user *User ) {
-	key_id , secret , ok := splitCredential( credential )
+	key_id , secret , ok := splitCredential( store , credential )
 	if ok == false { return }
 
 	found := &APIKey{}
@@ -702,7 +702,10 @@ func SetAPIKeyMinting( store *db.Store , key_id string , actor_id uint64 , on bo
 		}
 		owner_id , tx_err := ownerIDTx( tx )
 		if tx_err != nil { return }
-		if actor_id != owner_id {
+		// Inside an instance, an instance admin may do it to their own keys
+		// too (spec INST-29); a service account's stay the owner's.
+		own_instance_admin := stored.UserID == actor_id && account.IsInstanceAdmin() && account.Disabled() == false
+		if actor_id != owner_id && own_instance_admin == false {
 			tx_err = ErrOwnerRequired
 			return
 		}
@@ -922,6 +925,6 @@ func RotateAPIKey( store *db.Store , key_id string ) ( credential string , key *
 		key = stored
 		return
 	} )
-	if err == nil { credential = key_id + "." + secret }
+	if err == nil { credential = joinCredential( store , key_id , secret ) }
 	return
 }

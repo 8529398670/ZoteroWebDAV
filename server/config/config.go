@@ -60,6 +60,11 @@ const (
 	DatabaseFileName  = "app.db"
 	ControlSocketName = "control.sock"
 	StorageDirName    = "storage"
+	// FilesDirName is inside storage, so backups carry finished files.
+	FilesDirName      = "files"
+	// UploadsDirName is beside storage, not in it: a half-sent file is not
+	// worth a backup, and is still changing while one runs.
+	UploadsDirName    = "uploads"
 	LogsDirName       = "logs"
 	BackupsDirName    = "backups"
 	LanguageFileName  = "language.yaml"
@@ -108,6 +113,7 @@ type File struct {
 	Logs   LogsSection   `yaml:"logs"`
 	Backups BackupsSection `yaml:"backups"`
 	WebDAV WebDAVSection `yaml:"webdav"`
+	Instances InstancesSection `yaml:"instances"`
 	Docker DockerSection `yaml:"docker"`
 	Build  BuildSection  `yaml:"build"`
 }
@@ -169,6 +175,18 @@ type LogsSection struct {
 	StaticAssets      bool `yaml:"static_assets"`
 	UIClicks          bool `yaml:"ui_clicks"`
 	Echo              bool `yaml:"echo"`
+}
+
+// InstancesSection is config.yaml's instances section: the defaults every
+// instance in this server gets, and how the owner's side is guarded (spec
+// 14-instances.md).
+type InstancesSection struct {
+	OwnerTwoFactorRequired   bool  `yaml:"owner_two_factor_required"`
+	PurgeAfterDays           int   `yaml:"purge_after_days"`
+	MaxOpen                  int   `yaml:"max_open"`
+	DefaultMaxAccounts       int   `yaml:"default_max_accounts"`
+	DefaultStorageBytes      int   `yaml:"default_storage_bytes"`
+	DefaultRequestsPerMinute int   `yaml:"default_requests_per_minute"`
 }
 
 type BackupsSection struct {
@@ -395,6 +413,9 @@ type Config struct {
 
 	// Backups is the scheduled backup's settings; see server/backup.
 	Backups BackupsConfig
+	// Instances is config.yaml's instances section, resolved; see
+	// server/instances.
+	Instances InstancesConfig
 
 	// WebDAV is the WebDAV listener's settings; see server/dav.
 	WebDAV WebDAVConfig
@@ -436,29 +457,37 @@ var ErrRotationPending = errors.New( "a key rotation was cut short -- run docker
 
 
 
+// InstancesConfig is config.yaml's instances section, resolved. Zero in a
+// Default* limit means no limit.
+type InstancesConfig struct {
+	OwnerTwoFactorRequired   bool
+	PurgeAfter               time.Duration
+	MaxOpen                  int
+	DefaultMaxAccounts       int
+	DefaultStorageBytes      int64
+	DefaultRequestsPerMinute int
+}
+
 // BackupsConfig is config.yaml's backups section, resolved. Dir is where every
 // backup goes unless `manage backup -out` says otherwise (<app_dir>/backups,
 // created 0700 the first time something is written there).
 type BackupsConfig struct {
 	Enabled  bool
-	// IncludeDAV puts the WebDAV files (<app_dir>/dav) in scheduled backups.
+	// IncludeDAV puts the WebDAV files (each instance's dav/) in scheduled
+	// backups.
 	IncludeDAV bool
 	Dir      string
 	Interval time.Duration
 	Keep     int
 }
 
-// WebDAVConfig is config.yaml's webdav section, resolved: sizes in bytes,
-// and where the files live. Dir is <app_dir>/dav, one folder per account id,
-// and TrashDir what the WebDAV screen's deletes are moved to. Both are outside
-// storage/, which backups copy and a restore replaces: the WebDAV tree is
-// too big for the one and must never be swept aside by the other.
+// WebDAVConfig is config.yaml's webdav section, resolved: sizes in bytes.
+// The files live in each instance (WebDAVDirName and WebDAVTrashDirName, see
+// dav.Dir), not here.
 type WebDAVConfig struct {
 	Enabled           bool
 	Host              string
 	Port              int
-	Dir               string
-	TrashDir          string
 	PublicURL         string
 	Prefix            string
 	// DirectPort is the port a browser on another machine reaches WebDAV on
@@ -485,7 +514,13 @@ type WebDAVConfig struct {
 	ImportMaxBytes int64
 }
 
-// The folders under the app directory WebDAV owns.
+// The folders WebDAV owns in each instance's directory (instances/<iid>/),
+// beside its database: dav/ holds one folder per library id, dav-trash/ what
+// the WebDAV screen's deletes are moved to. Both are outside storage/, which
+// backups always copy and an instance restore replaces: the WebDAV tree is
+// too big for the one and must never be swept aside by the other. A server
+// from before instances kept them in the app directory; the move into the
+// first instance takes them along (instances.MoveLegacy).
 const (
 	WebDAVDirName      = "dav"
 	WebDAVTrashDirName = "dav-trash"
@@ -514,8 +549,6 @@ func webdavConfig( file *File , app_dir string , host string ) ( result WebDAVCo
 		Enabled:           section.Enabled,
 		Host:              host,
 		Port:              section.Port,
-		Dir:               filepath.Join( app_dir , WebDAVDirName ),
-		TrashDir:          filepath.Join( app_dir , WebDAVTrashDirName ),
 		PublicURL:         strings.TrimRight( section.PublicURL , "/" ),
 		Prefix:            section.Prefix,
 		DirectPort:        section.Port,
@@ -816,6 +849,12 @@ func ( file *File ) Validate() ( err error ) {
 	check( logs.MaxFileMB >= 1 && logs.MaxFileMB <= logs.MaxTotalMB , "logs.max_file_mb must be positive and no more than logs.max_total_mb" )
 	check( logs.CompressAfterDays >= 0 , "logs.compress_after_days must be 0 (never) or more" )
 
+	instances := file.Instances
+	check( instances.PurgeAfterDays >= 1 , "instances.purge_after_days must be at least 1, got %d" , instances.PurgeAfterDays )
+	check( instances.MaxOpen >= 1 , "instances.max_open must be at least 1, got %d" , instances.MaxOpen )
+	check( instances.DefaultMaxAccounts >= 0 , "instances.default_max_accounts must be 0 (no limit) or more" )
+	check( instances.DefaultStorageBytes >= 0 , "instances.default_storage_bytes must be 0 (no limit) or more" )
+	check( instances.DefaultRequestsPerMinute >= 0 , "instances.default_requests_per_minute must be 0 (no limit) or more" )
 	backups := file.Backups
 	check( backups.IntervalHours >= 1 , "backups.interval_hours must be at least 1, got %d" , backups.IntervalHours )
 	check( backups.Keep >= 1 , "backups.keep must be at least 1, got %d" , backups.Keep )
@@ -1267,6 +1306,14 @@ func build( file *File , path string , paths Paths , secret_key string ) ( cfg *
 			Echo:              file.Logs.Echo,
 		},
 
+		Instances: InstancesConfig{
+			OwnerTwoFactorRequired:   file.Instances.OwnerTwoFactorRequired,
+			PurgeAfter:               time.Duration( file.Instances.PurgeAfterDays ) * 24 * time.Hour,
+			MaxOpen:                  file.Instances.MaxOpen,
+			DefaultMaxAccounts:       file.Instances.DefaultMaxAccounts,
+			DefaultStorageBytes:      int64( file.Instances.DefaultStorageBytes ),
+			DefaultRequestsPerMinute: file.Instances.DefaultRequestsPerMinute,
+		},
 		Backups: BackupsConfig{
 			Enabled:  file.Backups.Enabled,
 			Dir:      filepath.Join( paths.AppDir , BackupsDirName ),

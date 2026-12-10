@@ -13,6 +13,7 @@ import (
 
 	backup "zoterowebdav/server/backup"
 	config "zoterowebdav/server/config"
+	instances "zoterowebdav/server/instances"
 	models "zoterowebdav/server/models"
 )
 
@@ -35,13 +36,16 @@ type Client struct {
 	// call that takes as long as the data is big.
 	long *http.Client
 	path string
+	// Scope is sent as X-Instance on every request when set: an instance
+	// id, or "c" for the owner's own account.
+	Scope string
 }
 
 // Dial connects to the control socket, returning ErrNoServer if no server
 // holds it. It performs a real request rather than only opening the socket,
 // so a socket file left behind by a killed process is reported as absent
 // instead of appearing live and then hanging on first use.
-func Dial( cfg *config.Config ) ( client *Client , err error ) {
+func Dial( cfg *config.Config , scope string ) ( client *Client , err error ) {
 	if cfg.ControlSocketEnabled == false {
 		err = ErrNoServer
 		return
@@ -55,7 +59,8 @@ func Dial( cfg *config.Config ) ( client *Client , err error ) {
 		return
 	}
 	candidate := &Client{
-		path: socket_path,
+		path:  socket_path,
+		Scope: scope,
 		http: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
@@ -124,6 +129,9 @@ func ( client *Client ) send( caller *http.Client , method string , path string 
 	if body != nil {
 		request.Header.Set( "Content-Type" , "application/json" )
 	}
+	if client.Scope != "" {
+		request.Header.Set( ScopeHeader , client.Scope )
+	}
 
 	response , err := caller.Do( request )
 	if err != nil { return }
@@ -155,8 +163,23 @@ func ( client *Client ) Backup( options backup.Options ) ( result backup.Result 
 	return
 }
 
+// RestoreInstance asks the server to put one instance's export back, and
+// waits for it.
+func ( client *Client ) RestoreInstance( options backup.InstanceRestoreOptions ) ( result backup.InstanceRestoreResult , err error ) {
+	request := RestoreInstanceRequest{ From: options.From , IID: options.IID , KeyFile: options.KeyFile }
+	err = client.send( client.long , http.MethodPost , "/v1/instances/restore" , request , &result )
+	return
+}
+
 func ( client *Client ) Health() ( health HealthResponse , err error ) {
 	err = client.do( http.MethodGet , "/v1/health" , nil , &health )
+	return
+}
+
+// ListInstances is `manage list-instances` over the socket.
+func ( client *Client ) ListInstances() ( list []instances.Instance , err error ) {
+	list = []instances.Instance{}
+	err = client.do( http.MethodGet , "/v1/instances" , nil , &list )
 	return
 }
 

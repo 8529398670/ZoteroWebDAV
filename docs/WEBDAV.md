@@ -8,9 +8,26 @@ ZoteroWebDAV is two servers in one process:
 | `webdav.port` | WebDAV, pure Go (`golang.org/x/net/webdav`) | Zotero, Finder, Cyberduck, rclone, PRMA |
 
 Every account has its own folder, `<webdav.public_url><webdav.prefix>/<name>/`,
-stored on disk as `<app dir>/dav/<user id>/`. A WebDAV client can only reach
-the folder of the account it signed in as. The admins see names and usage,
-never contents.
+stored on disk as `<app dir>/instances/<iid>/dav/<library id>/`. A WebDAV
+client can only reach the folder of the account it signed in as. The admins
+see names and usage, never contents.
+
+## Instances
+
+Each instance has its own WebDAV libraries, folders (`instances/<iid>/dav/`
+and `dav-trash/`) and master key. The app password alone says which instance
+a request is for: it is `<iid>.<id>.<secret>`, and the WebDAV name is looked
+up in that instance only, so two instances may each have a library called
+`ada` at the same address. An app password from another instance, or for
+control (`c`), is refused like a wrong one.
+
+App passwords made before instances are two-part (`<id>.<secret>`). They keep
+working in the instance the old database became for as long as legacy
+credentials are on, and count toward the legacy uses on the Instances screen.
+Once the owner ends legacy credentials there, every Zotero still holding one
+stops syncing: make a new app password on the WebDAV screen and paste it into
+Zotero first. The first start after the upgrade moves `<app dir>/dav/` and
+`dav-trash/` into that instance with the database.
 
 ## Connecting Zotero
 
@@ -55,18 +72,21 @@ WebDAV sync covers the personal library only.
   on the Free and Pro plans, and a Zotero attachment is one zip. If you have
   bigger attachments, use a DNS-only record with your own TLS (Caddy) for the
   WebDAV hostname.
-- **Backups.** `manage backup` and the scheduled backups always cover the
-  database and `storage/`. The WebDAV files (`dav/`, every library) go in
-  too with `manage backup -include-dav`, or `backups.include_dav: true` for
-  the scheduled ones. It's off by default because they can be large. A backup
-  with files needs about as much free disk as the files take, plus
-  `webdav.min_free_mb`, and is refused otherwise. Restoring one puts the files
-  back (the old `dav/` is kept beside it as `dav.before-restore-<time>`).
-  Restoring one without files leaves the current `dav/` alone. If
-  `webdav.encrypt_at_rest` is on, the files can only be read with a database
-  from the same deployment, because it holds the WebDAV master key. For very
-  large libraries, an incremental copy of `<data_dir>/dav/` (rsync, restic)
-  is still the cheaper choice.
+- **Backups.** `manage backup` and the scheduled backups always cover every
+  instance's database and `storage/`. The WebDAV files (each instance's
+  `dav/`, every library) go in too with `manage backup -include-dav`, or
+  `backups.include_dav: true` for the scheduled ones. It's off by default
+  because they can be large. A backup with files needs about as much free disk
+  as the files take, plus `webdav.min_free_mb`, and is refused otherwise.
+  Restoring one puts the files back (the old ones stay in the
+  `instances.before-restore-<time>` folder set aside). Restoring one without
+  files leaves the current `dav/` and `dav-trash/` of each instance alone. An
+  instance export from the Instances screen holds no WebDAV files, and
+  restoring one leaves that instance's files in place. If
+  `webdav.encrypt_at_rest` is on, the files can only be read with their
+  instance's database, because it holds that instance's WebDAV master key.
+  For very large libraries, an incremental copy of
+  `<data_dir>/instances/*/dav/` (rsync, restic) is still the cheaper choice.
 
 ## What is enforced
 
@@ -101,11 +121,13 @@ WebDAV sync covers the personal library only.
   XChaCha20-Poly1305 segments. Any byte can be read without reading what comes
   before it, so Range requests and reading a zip in place still work.
 - **Keys.** The file keys are sealed by a WebDAV master key kept in the
-  database, which `manage rotate-key` moves to the new secret key. No file is
-  rewritten when the key rotates.
+  instance's database, sealed under that instance's own root key, which
+  `manage rotate-key` moves to the new secret key. No file is rewritten when
+  the key rotates.
 - **Mixed folders.** Changing the setting only affects new writes; both kinds
   of file stay readable. With the server stopped,
-  `manage dav-convert -to encrypted|plain -yes` rewrites the existing files.
+  `manage dav-convert -to encrypted|plain -yes` rewrites the existing files,
+  in every instance or the one `--instance <iid>` names.
 
 ## The library API (for PRMA and other clients)
 
@@ -172,6 +194,10 @@ zoterowebdav manage dav-set-name -user-id 3 -name ada
 zoterowebdav manage dav-create-password -user-id 3 -name "Zotero laptop"
 zoterowebdav manage dav-convert -to encrypted -yes      # server stopped
 ```
+
+With more than one instance, each takes `--instance <iid>` (`manage
+list-instances` lists them). WebDAV lives in instances only, so
+`--instance c` is refused.
 
 The hourly `dav-reconcile` job (**WebDAV upkeep** on the Jobs screen) does the
 housekeeping:

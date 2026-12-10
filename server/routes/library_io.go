@@ -18,6 +18,7 @@ import (
 
 	apidoc "zoterowebdav/server/apidoc"
 	dav "zoterowebdav/server/dav"
+	db "zoterowebdav/server/db"
 	models "zoterowebdav/server/models"
 	security "zoterowebdav/server/security"
 	zotio "zoterowebdav/server/zotio"
@@ -87,18 +88,21 @@ type pendingUpload struct {
 	pieces   map[int64]bool // the offsets of the pieces stored
 }
 
+// imports is each library's import, keyed by instance and library id:
+// library ids repeat across instances.
 var imports = struct {
 	mu       sync.Mutex
-	accounts map[uint64]*importState
-}{ accounts: map[uint64]*importState{} }
+	accounts map[models.ScopedID]*importState
+}{ accounts: map[models.ScopedID]*importState{} }
 
-func importFor( user_id uint64 ) ( state *importState ) {
+func importFor( store *db.Store , user_id uint64 ) ( state *importState ) {
+	key := models.ScopedID{ Scope: store.Scope() , ID: user_id }
 	imports.mu.Lock()
 	defer imports.mu.Unlock()
-	state = imports.accounts[ user_id ]
+	state = imports.accounts[ key ]
 	if state == nil {
 		state = &importState{ status: importStatus{ Warnings: []string{} } }
-		imports.accounts[ user_id ] = state
+		imports.accounts[ key ] = state
 	}
 	return
 }
@@ -117,10 +121,19 @@ func ( state *importState ) update( change func( status *importStatus ) ) {
 	change( &state.status )
 }
 
-// importDir is where uploads wait while they arrive.
-func ( handlers *Handlers ) importDir() ( dir string , err error ) {
-	dir = filepath.Join( handlers.cfg().AppDir , "imports" )
+// importDir is where uploads wait while they arrive: in the instance's own
+// uploads folder, beside its storage, so backups skip them.
+func ( handlers *Handlers ) importDir( store *db.Store ) ( dir string , err error ) {
+	dir = filepath.Join( store.UploadsDir() , "imports" )
 	err = os.MkdirAll( dir , 0o700 )
+	return
+}
+
+// holdStore borrows the request's instance database for work that outlives
+// the request (an import in the background): the request's own hold ends
+// with it. release must be called once the work is done.
+func ( handlers *Handlers ) holdStore( c fiber.Ctx ) ( store *db.Store , release func() , err error ) {
+	store , release , err = handlers.Instances.Acquire( handlers.store( c ).Scope() )
 	return
 }
 
@@ -146,9 +159,9 @@ func ( handlers *Handlers ) libraryFormats( c fiber.Ctx , in *apidoc.None ) ( re
 	cfg := handlers.cfg()
 	reply = &formatsReply{ Formats: zotio.Formats , ChunkBytes: ImportChunkBytes , MaxBytes: cfg.WebDAV.ImportMaxBytes }
 	if cfg.WebDAV.ImportLocalPaths {
-		actor := security.ActorFrom( c )
-		owner_id , owner_err := models.OwnerID( handlers.Store )
-		reply.LocalPaths = owner_err == nil && actor != nil && actor.ViaAPIKey() == false && actor.User.ID == owner_id
+		// The same test as the route's role=OWNER: the owner's own session,
+		// as the seat inside an instance (it reads the server's own disk).
+		reply.LocalPaths = security.IsOwner( c )
 	}
 	return
 }
@@ -201,12 +214,12 @@ func ( handlers *Handlers ) importBegin( c fiber.Ctx , in *importBeginRequest ) 
 	}
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	state := importFor( user_id )
+	state := importFor( handlers.store( c ) , user_id )
 	if state.busy() {
 		err = refuse( fiber.StatusConflict , "an import is already running" )
 		return
 	}
-	dir , err := handlers.importDir()
+	dir , err := handlers.importDir( handlers.store( c ) )
 	if err != nil { return }
 	file , err := os.CreateTemp( dir , fmt.Sprintf( "upload-%d-*" , user_id ) )
 	if err != nil { return }
@@ -246,7 +259,7 @@ func ( handlers *Handlers ) importChunk( c fiber.Ctx , in *importChunkRequest ) 
 	}
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	state := importFor( library_id )
+	state := importFor( handlers.store( c ) , library_id )
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	upload := state.upload
@@ -290,7 +303,7 @@ func ( handlers *Handlers ) importChunk( c fiber.Ctx , in *importChunkRequest ) 
 func ( handlers *Handlers ) importFinish( c fiber.Ctx , in *libraryQuery ) ( reply *importStatus , err error ) {
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	state := importFor( user_id )
+	state := importFor( handlers.store( c ) , user_id )
 	state.mu.Lock()
 	upload := state.upload
 	switch {
@@ -309,8 +322,14 @@ func ( handlers *Handlers ) importFinish( c fiber.Ctx , in *libraryQuery ) ( rep
 	format , _ := zotio.FindFormat( upload.format )
 	// The upload stays open until the import ends: its files are read from
 	// it as they are copied.
-	temp_dir , _ := handlers.importDir()
-	go handlers.runImport( user_id , state , upload.mode , func() ( library *zotio.Library , done func() , read_err error ) {
+	temp_dir , _ := handlers.importDir( handlers.store( c ) )
+	held , release , err := handlers.holdStore( c )
+	if err != nil {
+		os.Remove( upload.path )
+		state.update( func( status *importStatus ) { status.Running , status.Phase , status.Error = false , "failed" , err.Error() } )
+		return
+	}
+	go handlers.runImport( held , release , user_id , state , upload.mode , func() ( library *zotio.Library , done func() , read_err error ) {
 		done = func() { os.Remove( upload.path ) }
 		if format.ID == "zotero" {
 			var closer io.Closer
@@ -365,11 +384,11 @@ func ( handlers *Handlers ) importLocal( c fiber.Ctx , in *importLocalRequest ) 
 		err = refuse( fiber.StatusBadRequest , find_err.Error() )
 		return
 	}
-	dir , err := handlers.importDir()
+	dir , err := handlers.importDir( handlers.store( c ) )
 	if err != nil { return }
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	state := importFor( user_id )
+	state := importFor( handlers.store( c ) , user_id )
 	mode := in.Mode
 	if mode == "" { mode = "merge" }
 	state.mu.Lock()
@@ -381,7 +400,12 @@ func ( handlers *Handlers ) importLocal( c fiber.Ctx , in *importLocalRequest ) 
 	state.status = importStatus{ Running: true , Phase: "reading" , Source: folder , Format: "zotero" , Mode: mode , Warnings: []string{} , StartedAt: time.Now().UTC() }
 	state.mu.Unlock()
 	with_files := in.Files
-	go handlers.runImport( user_id , state , mode , func() ( library *zotio.Library , done func() , read_err error ) {
+	held , release , err := handlers.holdStore( c )
+	if err != nil {
+		state.update( func( status *importStatus ) { status.Running , status.Phase , status.Error = false , "failed" , err.Error() } )
+		return
+	}
+	go handlers.runImport( held , release , user_id , state , mode , func() ( library *zotio.Library , done func() , read_err error ) {
 		done = func() {}
 		library , read_err = zotio.ReadDataFolder( folder , dir , with_files )
 		return
@@ -399,7 +423,7 @@ func ( handlers *Handlers ) importLocal( c fiber.Ctx , in *importLocalRequest ) 
 func ( handlers *Handlers ) importStatusRoute( c fiber.Ctx , in *libraryQuery ) ( reply *importStatus , err error ) {
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	status := importFor( library_id ).snapshot()
+	status := importFor( handlers.store( c ) , library_id ).snapshot()
 	reply = &status
 	return
 }
@@ -408,7 +432,8 @@ func ( handlers *Handlers ) importStatusRoute( c fiber.Ctx , in *libraryQuery ) 
 // the import itself
 // ---------------------------------------------------------------------------
 
-func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mode string , read func() ( *zotio.Library , func() , error ) ) {
+func ( handlers *Handlers ) runImport( store *db.Store , release func() , user_id uint64 , state *importState , mode string , read func() ( *zotio.Library , func() , error ) ) {
+	defer release()
 	fail := func( err error ) {
 		state.update( func( status *importStatus ) {
 			status.Running , status.Phase , status.Error , status.FinishedAt = false , "failed" , err.Error() , time.Now().UTC()
@@ -431,7 +456,7 @@ func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mod
 	// under keys an earlier export import made up.
 	stored := map[string][]zotio.Item{}
 	for _ , kind := range []string{ models.LibraryKindItem , models.LibraryKindCollection } {
-		records , list_err := models.ListLibrary( handlers.Store , user_id , kind )
+		records , list_err := models.ListLibrary( store , user_id , kind )
 		if list_err != nil {
 			fail( list_err )
 			return
@@ -468,7 +493,7 @@ func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mod
 				key := zotio.Str( record , "key" )
 				version := int64( 0 )
 				if number , ok := record[ "version" ].( int64 ); ok { version = number }
-				if mode == "merge" { record , version = handlers.overlay( user_id , pass.kind , key , record , version ) }
+				if mode == "merge" { record , version = handlers.overlay( store , user_id , pass.kind , key , record , version ) }
 				data , marshal_err := json.Marshal( record )
 				if marshal_err != nil || len( data ) > models.LibraryMaxData {
 					state.update( func( status *importStatus ) { status.Warnings = append( status.Warnings , "skipped " + key + ": too large" ) } )
@@ -477,7 +502,7 @@ func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mod
 				keep[ pass.kind ][ key ] = true
 				inputs = append( inputs , models.LibraryInput{ Key: key , Version: version , Data: data } )
 			}
-			results , upsert_err := models.UpsertLibrary( handlers.Store , user_id , pass.kind , inputs )
+			results , upsert_err := models.UpsertLibrary( store , user_id , pass.kind , inputs )
 			if upsert_err != nil {
 				fail( fmt.Errorf( "saving %s: %w" , pass.phase , upsert_err ) )
 				return
@@ -503,7 +528,7 @@ func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mod
 		}
 		mtime := int64( 0 )
 		if number , ok := item[ "mtime" ].( int64 ); ok { mtime = number }
-		skipped , put_err := handlers.DAV.PutAttachment( user_id , key , zotio.Str( item , "filename" ) , sources , zotio.Str( item , "md5" ) , mtime )
+		skipped , put_err := handlers.DAV.PutAttachment( store , user_id , key , zotio.Str( item , "filename" ) , sources , zotio.Str( item , "md5" ) , mtime )
 		state.update( func( status *importStatus ) {
 			status.Processed += 1
 			switch {
@@ -524,14 +549,14 @@ func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mod
 	if mode == "replace" {
 		state.update( func( status *importStatus ) { status.Phase = "cleanup" } )
 		for _ , kind := range []string{ models.LibraryKindItem , models.LibraryKindCollection } {
-			records , list_err := models.ListLibrary( handlers.Store , user_id , kind )
+			records , list_err := models.ListLibrary( store , user_id , kind )
 			if list_err != nil {
 				fail( list_err )
 				return
 			}
 			for _ , record := range records {
 				if keep[ kind ][ record.Key ] { continue }
-				if _ , delete_err := models.DeleteLibraryRecord( handlers.Store , user_id , kind , record.Key ); delete_err == nil {
+				if _ , delete_err := models.DeleteLibraryRecord( store , user_id , kind , record.Key ); delete_err == nil {
 					state.update( func( status *importStatus ) { status.Deleted += 1 } )
 				}
 			}
@@ -547,9 +572,9 @@ func ( handlers *Handlers ) runImport( user_id uint64 , state *importState , mod
 // version or relations in RIS, say), and importing one should not drop what
 // is already known. Fields the import has win; the stored version stays
 // unless the import has its own.
-func ( handlers *Handlers ) overlay( user_id uint64 , kind string , key string , record zotio.Item , version int64 ) ( merged zotio.Item , merged_version int64 ) {
+func ( handlers *Handlers ) overlay( store *db.Store , user_id uint64 , kind string , key string , record zotio.Item , version int64 ) ( merged zotio.Item , merged_version int64 ) {
 	merged , merged_version = record , version
-	stored , err := models.GetLibraryRecord( handlers.Store , user_id , kind , key )
+	stored , err := models.GetLibraryRecord( store , user_id , kind , key )
 	if err != nil || stored.Deleted { return }
 	base := zotio.Item{}
 	if json.Unmarshal( stored.Data , &base ) != nil { return }
@@ -594,7 +619,7 @@ func ( handlers *Handlers ) libraryExport( c fiber.Ctx , in *exportRequest ) ( e
 	}
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	library , err := handlers.exportLibrary( user_id , in.Collection )
+	library , err := handlers.exportLibrary( handlers.store( c ) , user_id , in.Collection )
 	if err != nil { return }
 	with_files := in.Files == "true"
 	name := "Exported Items"
@@ -653,11 +678,11 @@ func safeDownloadName( name string ) ( result string ) {
 // exportLibrary is the account's library as zotio wants it, only one
 // collection's part when collection is set, with each attachment's files
 // read from its zip as the export reaches them.
-func ( handlers *Handlers ) exportLibrary( user_id uint64 , only string ) ( library *zotio.Library , err error ) {
+func ( handlers *Handlers ) exportLibrary( store *db.Store , user_id uint64 , only string ) ( library *zotio.Library , err error ) {
 	library = zotio.NewLibrary()
-	collections , err := models.ListLibrary( handlers.Store , user_id , models.LibraryKindCollection )
+	collections , err := models.ListLibrary( store , user_id , models.LibraryKindCollection )
 	if err != nil { return }
-	items , err := models.ListLibrary( handlers.Store , user_id , models.LibraryKindItem )
+	items , err := models.ListLibrary( store , user_id , models.LibraryKindItem )
 	if err != nil { return }
 	decode := func( record *models.LibraryRecord ) ( data zotio.Item ) {
 		data = zotio.Item{}
@@ -709,20 +734,20 @@ func ( handlers *Handlers ) exportLibrary( user_id uint64 , only string ) ( libr
 		if data := decode( record ); data != nil { library.Items = append( library.Items , data ) }
 	}
 	files := map[string]bool{}
-	if attachments , list_err := models.ListDAVAttachments( handlers.Store , user_id ); list_err == nil {
+	if attachments , list_err := models.ListDAVAttachments( store , user_id ); list_err == nil {
 		for _ , attachment := range attachments { files[ attachment.Key ] = attachment.HasZip }
 	}
 	server := handlers.DAV
 	library.Lookup = func( key string ) ( found []zotio.File ) {
 		if files[ key ] == false { return }
-		attachment , open_err := server.OpenAttachment( user_id , key )
+		attachment , open_err := server.OpenAttachment( store , user_id , key )
 		if open_err != nil { return }
 		entries := attachment.Entries
 		attachment.Close()
 		for _ , entry := range entries {
 			name := entry.Name
 			found = append( found , zotio.File{ Name: name , Size: entry.Size , Open: func() ( io.ReadCloser , error ) {
-				opened , open_err := server.OpenAttachment( user_id , key )
+				opened , open_err := server.OpenAttachment( store , user_id , key )
 				if open_err != nil { return nil , open_err }
 				reader , _ , entry_err := opened.OpenEntry( name )
 				if entry_err != nil {

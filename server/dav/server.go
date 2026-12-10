@@ -7,7 +7,10 @@
 // zip of up to webdav.max_file_mb -- it has to stream to disk. WebDAV also
 // signs in with HTTP Basic auth and an app password, where the app signs in
 // with cookies and Bearer keys, so the two share nothing at the door anyway.
-// They share the database, the settings and the activity log, through Server.
+// They share the instances, the settings and the activity log, through
+// Server. A WebDAV request is bound to the one instance its app password
+// names (auth.go), and everything it touches -- the database, the folders,
+// the per-account state below -- is that instance's.
 //
 // The protocol itself is golang.org/x/net/webdav. What this package adds is
 // around it:
@@ -16,7 +19,7 @@
 //	handler.go  each request: headers, method list, maintenance, sign-in,
 //	            the account's own folder, rate limit, request checks, logging
 //	auth.go     Basic auth with an app password, and refusing guessers
-//	fs.go       webdav.FileSystem on <app dir>/dav/<user id>/: no symlinks,
+//	fs.go       webdav.FileSystem on <instance dir>/dav/<library id>/: no symlinks,
 //	            atomic writes, quota, the attachment index
 //	file.go     the files it hands out, plain or encrypted
 //	usage.go    how much each folder holds, and reserving room for uploads
@@ -39,6 +42,7 @@ import (
 
 	config "zoterowebdav/server/config"
 	db "zoterowebdav/server/db"
+	instances "zoterowebdav/server/instances"
 	logs "zoterowebdav/server/logs"
 	models "zoterowebdav/server/models"
 )
@@ -62,8 +66,10 @@ const (
 
 // Server is the WebDAV side of the app.
 type Server struct {
-	Store    *db.Store
-	Settings *config.Holder
+	// Instances is every instance's database. A request borrows the one its
+	// app password names, for as long as it runs.
+	Instances *instances.Manager
+	Settings  *config.Holder
 	Logger   *logs.Logger
 
 	// failures counts refused sign-ins per address: five, then fifteen
@@ -72,10 +78,18 @@ type Server struct {
 	// stop that person's Zotero from syncing.
 	failures *models.AttemptGuard[ string ]
 
+	// users is the per-account state, keyed by instance and library id:
+	// ids repeat across instances.
 	mu    sync.Mutex
-	users map[ uint64 ]*userState
+	users map[ stateKey ]*userState
 
 	listener *http.Server
+}
+
+// stateKey names one account's state: its instance and its library id.
+type stateKey struct {
+	scope string
+	id    uint64
 }
 
 // userState is what the server keeps per account while it runs.
@@ -90,13 +104,13 @@ type userState struct {
 	rootReady bool
 }
 
-func New( store *db.Store , settings *config.Holder , logger *logs.Logger ) ( server *Server ) {
+func New( manager *instances.Manager , settings *config.Holder , logger *logs.Logger ) ( server *Server ) {
 	server = &Server{
-		Store:    store,
-		Settings: settings,
-		Logger:   logger,
-		failures: models.NewAttemptGuard[ string ]( models.AttemptMaxFailures ),
-		users:    map[ uint64 ]*userState{},
+		Instances: manager,
+		Settings:  settings,
+		Logger:    logger,
+		failures:  models.NewAttemptGuard[ string ]( models.AttemptMaxFailures ),
+		users:     map[ stateKey ]*userState{},
 	}
 	return
 }
@@ -106,32 +120,55 @@ func ( server *Server ) cfg() ( cfg *config.Config ) {
 	return
 }
 
-func ( server *Server ) state( user_id uint64 ) ( state *userState ) {
+func ( server *Server ) state( store *db.Store , user_id uint64 ) ( state *userState ) {
+	key := stateKey{ scope: store.Scope() , id: user_id }
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	state = server.users[ user_id ]
+	state = server.users[ key ]
 	if state == nil {
 		state = &userState{ locks: webdav.NewMemLS() }
-		server.users[ user_id ] = state
+		server.users[ key ] = state
 	}
 	return
 }
 
+// forget drops an account's state, once its folders are gone.
+func ( server *Server ) forget( store *db.Store , user_id uint64 ) {
+	server.mu.Lock()
+	delete( server.users , stateKey{ scope: store.Scope() , id: user_id } )
+	server.mu.Unlock()
+}
+
+// Dir is the folder every WebDAV library of store's instance is in, beside
+// its database and outside storage/ (backups copy storage/ always, and these
+// only with webdav files asked for).
+func Dir( store *db.Store ) ( dir string ) {
+	dir = filepath.Join( store.Dir() , config.WebDAVDirName )
+	return
+}
+
+// TrashDir is where the WebDAV screen's deletes in store's instance go.
+func TrashDir( store *db.Store ) ( dir string ) {
+	dir = filepath.Join( store.Dir() , config.WebDAVTrashDirName )
+	return
+}
+
 // Root is the folder an account's WebDAV files are in.
-func ( server *Server ) Root( user_id uint64 ) ( root string ) {
-	root = filepath.Join( server.cfg().WebDAV.Dir , strconv.FormatUint( user_id , 10 ) )
+func ( server *Server ) Root( store *db.Store , user_id uint64 ) ( root string ) {
+	root = filepath.Join( Dir( store ) , strconv.FormatUint( user_id , 10 ) )
 	return
 }
 
 // TrashRoot is where the WebDAV screen's deletes of one account go.
-func ( server *Server ) TrashRoot( user_id uint64 ) ( root string ) {
-	root = filepath.Join( server.cfg().WebDAV.TrashDir , strconv.FormatUint( user_id , 10 ) )
+func ( server *Server ) TrashRoot( store *db.Store , user_id uint64 ) ( root string ) {
+	root = filepath.Join( TrashDir( store ) , strconv.FormatUint( user_id , 10 ) )
 	return
 }
 
-// MasterKey is the key encrypted files' keys are sealed with.
-func ( server *Server ) MasterKey() ( key_hex string , err error ) {
-	key_hex , err = models.DAVMasterKey( server.Store , server.cfg().SecretKey )
+// MasterKey is the key encrypted files' keys are sealed with: store's
+// instance's own.
+func ( server *Server ) MasterKey( store *db.Store ) ( key_hex string , err error ) {
+	key_hex , err = models.DAVMasterKey( store )
 	return
 }
 

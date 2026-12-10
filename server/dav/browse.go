@@ -11,6 +11,7 @@ import (
 	sort "sort"
 	time "time"
 
+	db "zoterowebdav/server/db"
 	encryption "zoterowebdav/server/encryption"
 )
 
@@ -51,19 +52,19 @@ const (
 	trashMeta = "meta.json"
 )
 
-func ( server *Server ) fsFor( user_id uint64 ) ( fs *userFS ) {
-	state := server.state( user_id )
-	fs = &userFS{ server: server , userID: user_id , root: server.Root( user_id ) , state: state }
+func ( server *Server ) fsFor( store *db.Store , user_id uint64 ) ( fs *userFS ) {
+	state := server.state( store , user_id )
+	fs = &userFS{ server: server , store: store , userID: user_id , root: server.Root( store , user_id ) , state: state }
 	return
 }
 
 // List is what a folder holds, folders first, then by name.
-func ( server *Server ) List( user_id uint64 , rel string ) ( entries []Entry , err error ) {
-	fs := server.fsFor( user_id )
-	if err = server.ensureRoot( user_id , fs.state ); err != nil { return }
+func ( server *Server ) List( store *db.Store , user_id uint64 , rel string ) ( entries []Entry , err error ) {
+	fs := server.fsFor( store , user_id )
+	if err = server.ensureRoot( store , user_id , fs.state ); err != nil { return }
 	full , clean , err := fs.resolve( rel )
 	if err != nil { return }
-	file , err := server.openRead( full , clean )
+	file , err := server.openRead( store , full , clean )
 	if err != nil { return }
 	defer file.Close()
 	if file.info.IsDir() == false {
@@ -91,11 +92,11 @@ type File interface {
 }
 
 // Open opens a file in an account's folder for reading, decrypted.
-func ( server *Server ) Open( user_id uint64 , rel string ) ( file File , info os.FileInfo , err error ) {
-	fs := server.fsFor( user_id )
+func ( server *Server ) Open( store *db.Store , user_id uint64 , rel string ) ( file File , info os.FileInfo , err error ) {
+	fs := server.fsFor( store , user_id )
 	full , clean , err := fs.resolve( rel )
 	if err != nil { return }
-	opened , err := server.openRead( full , clean )
+	opened , err := server.openRead( store , full , clean )
 	if err != nil { return }
 	if opened.info.Mode().IsRegular() == false {
 		opened.Close()
@@ -108,8 +109,8 @@ func ( server *Server ) Open( user_id uint64 , rel string ) ( file File , info o
 
 // Trash moves a file or folder into the account's trash. The room it takes
 // still counts until the trash is emptied.
-func ( server *Server ) Trash( user_id uint64 , rel string ) ( entry TrashEntry , err error ) {
-	fs := server.fsFor( user_id )
+func ( server *Server ) Trash( store *db.Store , user_id uint64 , rel string ) ( entry TrashEntry , err error ) {
+	fs := server.fsFor( store , user_id )
 	full , clean , err := fs.resolve( rel )
 	if err != nil { return }
 	if clean == "/" {
@@ -119,7 +120,7 @@ func ( server *Server ) Trash( user_id uint64 , rel string ) ( entry TrashEntry 
 	info , err := os.Lstat( full )
 	if err != nil { return }
 	entry = TrashEntry{ ID: encryption.GenerateURLToken( 16 ) , Path: clean , IsDir: info.IsDir() , Size: treeSize( full ) , DeletedAt: time.Now().UTC() }
-	folder := filepath.Join( server.TrashRoot( user_id ) , entry.ID )
+	folder := filepath.Join( server.TrashRoot( store , user_id ) , entry.ID )
 	if err = os.MkdirAll( folder , 0o700 ); err != nil { return }
 	meta , err := json.Marshal( entry )
 	if err == nil { err = os.WriteFile( filepath.Join( folder , trashMeta ) , meta , 0o600 ) }
@@ -134,19 +135,19 @@ func ( server *Server ) Trash( user_id uint64 , rel string ) ( entry TrashEntry 
 
 // Restore puts a trash entry back where it was. A folder that was its parent
 // is made again if it went too.
-func ( server *Server ) Restore( user_id uint64 , trash_id string ) ( entry TrashEntry , err error ) {
+func ( server *Server ) Restore( store *db.Store , user_id uint64 , trash_id string ) ( entry TrashEntry , err error ) {
 	if trashIDPattern.MatchString( trash_id ) == false {
 		err = ErrTrashGone
 		return
 	}
-	folder := filepath.Join( server.TrashRoot( user_id ) , trash_id )
+	folder := filepath.Join( server.TrashRoot( store , user_id ) , trash_id )
 	raw , err := os.ReadFile( filepath.Join( folder , trashMeta ) )
 	if err != nil {
 		err = ErrTrashGone
 		return
 	}
 	if err = json.Unmarshal( raw , &entry ); err != nil { return }
-	fs := server.fsFor( user_id )
+	fs := server.fsFor( store , user_id )
 	full , clean , err := fs.resolve( entry.Path )
 	if err != nil { return }
 	if _ , stat_err := os.Lstat( full ); stat_err == nil {
@@ -162,16 +163,16 @@ func ( server *Server ) Restore( user_id uint64 , trash_id string ) ( entry Tras
 }
 
 // ListTrash is the account's trash, newest first.
-func ( server *Server ) ListTrash( user_id uint64 ) ( entries []TrashEntry , err error ) {
+func ( server *Server ) ListTrash( store *db.Store , user_id uint64 ) ( entries []TrashEntry , err error ) {
 	entries = []TrashEntry{}
-	folders , err := os.ReadDir( server.TrashRoot( user_id ) )
+	folders , err := os.ReadDir( server.TrashRoot( store , user_id ) )
 	if errors.Is( err , os.ErrNotExist ) {
 		err = nil
 		return
 	}
 	if err != nil { return }
 	for _ , folder := range folders {
-		raw , read_err := os.ReadFile( filepath.Join( server.TrashRoot( user_id ) , folder.Name() , trashMeta ) )
+		raw , read_err := os.ReadFile( filepath.Join( server.TrashRoot( store , user_id ) , folder.Name() , trashMeta ) )
 		if read_err != nil { continue }
 		entry := TrashEntry{}
 		if json.Unmarshal( raw , &entry ) == nil && entry.ID == folder.Name() {
@@ -183,30 +184,30 @@ func ( server *Server ) ListTrash( user_id uint64 ) ( entries []TrashEntry , err
 }
 
 // EmptyTrashEntry removes one trash entry for good.
-func ( server *Server ) EmptyTrashEntry( user_id uint64 , trash_id string ) ( err error ) {
+func ( server *Server ) EmptyTrashEntry( store *db.Store , user_id uint64 , trash_id string ) ( err error ) {
 	if trashIDPattern.MatchString( trash_id ) == false {
 		err = ErrTrashGone
 		return
 	}
-	folder := filepath.Join( server.TrashRoot( user_id ) , trash_id )
+	folder := filepath.Join( server.TrashRoot( store , user_id ) , trash_id )
 	if _ , err = os.Stat( folder ); err != nil {
 		err = ErrTrashGone
 		return
 	}
 	size := treeSize( folder )
 	if err = os.RemoveAll( folder ); err != nil { return }
-	server.addUsage( user_id , server.state( user_id ) , -size )
+	server.addUsage( store , user_id , server.state( store , user_id ) , -size )
 	return
 }
 
 // purgeTrash removes trash entries older than age, and folders in the trash
 // that are not entries at all.
-func ( server *Server ) purgeTrash( user_id uint64 , age time.Duration ) ( removed int ) {
-	folders , err := os.ReadDir( server.TrashRoot( user_id ) )
+func ( server *Server ) purgeTrash( store *db.Store , user_id uint64 , age time.Duration ) ( removed int ) {
+	folders , err := os.ReadDir( server.TrashRoot( store , user_id ) )
 	if err != nil { return }
 	cutoff := time.Now().Add( -age )
 	for _ , folder := range folders {
-		full := filepath.Join( server.TrashRoot( user_id ) , folder.Name() )
+		full := filepath.Join( server.TrashRoot( store , user_id ) , folder.Name() )
 		raw , read_err := os.ReadFile( filepath.Join( full , trashMeta ) )
 		entry := TrashEntry{}
 		if read_err == nil && json.Unmarshal( raw , &entry ) == nil && entry.DeletedAt.After( cutoff ) { continue }

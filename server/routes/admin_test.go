@@ -48,12 +48,15 @@ func TestRenamingSomeoneElse( t *testing.T ) {
 func TestOnlyTheOwnerRenamesAnAdmin( t *testing.T ) {
 	fixture := newAuthFixture( t )
 	second := secondAdmin( t , fixture )
+	third , _ := models.CreateUser( fixture.store , "Third" , models.RoleAdmin )
 	owner := fixture.signIn( t , fixture.owner.ID )
 	admin := fixture.signIn( t , second.ID )
 
 	if status , _ := send( t , admin , userPath( fixture.alice , "rename" ) , fiber.Map{ "display_name": "fine" } ); status != fiber.StatusOK { t.Fatalf( "%d" , status ) }
-	if status , _ := send( t , admin , userPath( fixture.owner , "rename" ) , fiber.Map{ "display_name": "x" } ); status != fiber.StatusForbidden { t.Fatalf( "%d" , status ) }
-	if status , _ := send( t , admin , userPath( second , "rename" ) , fiber.Map{ "display_name": "x" } ); status != fiber.StatusForbidden { t.Fatalf( "%d" , status ) }
+	if status , reply := send( t , admin , userPath( fixture.owner , "rename" ) , fiber.Map{ "display_name": "x" } ); status != fiber.StatusForbidden || reply[ "code" ] != "owner_protected" { t.Fatalf( "%d %v" , status , reply ) }
+	if status , reply := send( t , admin , userPath( third , "rename" ) , fiber.Map{ "display_name": "x" } ); status != fiber.StatusForbidden || reply[ "code" ] != "owner_required" { t.Fatalf( "%d %v" , status , reply ) }
+	// Their own name is theirs, as on the Account screen.
+	if status , _ := send( t , admin , userPath( second , "rename" ) , fiber.Map{ "display_name": "Me" } ); status != fiber.StatusOK { t.Fatalf( "%d" , status ) }
 	if status , _ := send( t , owner , userPath( second , "rename" ) , fiber.Map{ "display_name": "Sam" } ); status != fiber.StatusOK { t.Fatalf( "%d" , status ) }
 }
 

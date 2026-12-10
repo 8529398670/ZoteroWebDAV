@@ -36,7 +36,7 @@ func ( handlers *Handlers ) setMyShortcuts( c fiber.Ctx , in *shortcutsRequest )
 		return
 	}
 	user := security.UserFrom( c )
-	if err = models.SetShortcuts( handlers.Store , user.ID , shortcuts ); err != nil { return }
+	if err = models.SetShortcuts( handlers.store( c ) , user.ID , shortcuts ); err != nil { return }
 	handlers.audit( c , logs.KindAuth , "changed own shortcuts" , fiber.Map{ "count": len( shortcuts ) } )
 	reply = &shortcutsReply{ Ok: true , Shortcuts: shortcuts }
 	return

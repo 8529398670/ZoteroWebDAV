@@ -264,7 +264,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Tag: "Admin",
 		Role: apidoc.Admin,
 		Status: 201,
-		Errors: []int{ 400 , 401 , 403 },
+		Errors: []int{ 400 , 401 , 403 , 409 },
 	} , handlers.createUser , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/cancel-login-link" , apidoc.Op{
 		Summary: "Stop an account's login link working",
@@ -318,11 +318,11 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Description: "For someone who lost their device or their link: a fresh login link for their account.",
 		Tag: "Admin",
 		Role: apidoc.Admin,
-		Errors: []int{ 400 , 401 , 403 , 404 },
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
 	} , handlers.reissueLogin , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/rename" , apidoc.Op{
 		Summary: "Rename someone",
-		Description: "Change another account's display name (1-80 characters). Only the owner renames an admin. expect, when given, is the name you think it has now; if it changed meanwhile the rename is refused with the current name.",
+		Description: "Change another account's display name (1-80 characters). Only the owner, or an instance admin, renames an admin. expect, when given, is the name you think it has now; if it changed meanwhile the rename is refused with the current name.",
 		Tag: "Admin",
 		Role: apidoc.Admin,
 		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
@@ -344,7 +344,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.revokeAccess , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/role" , apidoc.Op{
 		Summary: "Change an account's role",
-		Description: "Make an account an admin, an ordinary user, or a viewer, who may read but change nothing. Only the owner takes an admin's rights away; the owner is always an admin, and nobody changes their own role. Becoming an admin ends the account's sessions and live login link.",
+		Description: "Make an account an admin, an ordinary user, or a viewer, who may read but change nothing. Only the owner takes an admin's rights away; the owner is always an admin, and nobody changes their own role. Becoming an admin ends the account's sessions and live login link. Inside an instance, only the owner makes or unmakes an instance_admin, and an instance_admin may take an admin's rights away.",
 		Tag: "Admin",
 		Role: apidoc.Admin,
 		Errors: []int{ 400 , 401 , 403 , 404 },
@@ -630,7 +630,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.setMyAPIKeyExpiry , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
 	apidoc.Mount( app , "POST" , "/api/keys/{key_id}/mint-keys" , apidoc.Op{
 		Summary: "Let one of your keys make keys",
-		Description: "Owner only, on one of your own admin-role keys. When on, the key may make keys for other accounts (never the owner's) through POST /api/admin/users/{user_id}/keys, list them, and revoke them. Each key it makes records it, and revoking or deleting this key revokes them all.",
+		Description: "The owner or an instance admin, on one of your own admin-role keys. When on, the key may make keys for other accounts (never the owner's) through POST /api/admin/users/{user_id}/keys, list them, and revoke them. Each key it makes records it, and revoking or deleting this key revokes them all.",
 		Tag: "API keys",
 		Access: apidoc.SessionOnly,
 		Feature: "api_keys",
@@ -882,6 +882,103 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Tag: "Account",
 		Errors: []int{ 401 },
 	} , handlers.getMe , handlers.Guard.RequireLogin )
+	apidoc.Mount( app , "POST" , "/api/owner/control" , apidoc.Op{
+		Summary: "Go back to the Instances screen",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.returnToControl , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "GET" , "/api/owner/instances" , apidoc.Op{
+		Summary: "Every instance",
+		Description: "Every instance, for the owner's session in control, or a service account's admin key in control (ProjectPortal's).",
+		Tag: "Instances",
+		Role: apidoc.Admin,
+		MCPHTTP: "For ProjectPortal's control key, which calls the HTTP API; an MCP connection works inside one instance.",
+		Errors: []int{ 401 , 403 , 404 },
+	} , handlers.listInstances , handlers.Guard.RequireAdmin , handlers.Guard.RequireControl , handlers.Guard.RequireOwnerOrControlKey )
+	apidoc.Mount( app , "POST" , "/api/owner/instances" , apidoc.Op{
+		Summary: "Create an instance",
+		Description: "Makes an instance and its first instance admin, and answers that admin's one-use login link. For the owner's session in control, or a service account's admin key in control (ProjectPortal's); a key also gets portal_key, an admin key for a service account of the same name inside the new instance, lasting as long as the calling key.",
+		Tag: "Instances",
+		Role: apidoc.Admin,
+		MCPHTTP: "For ProjectPortal's control key, which calls the HTTP API; an MCP connection works inside one instance.",
+		Status: 201,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.createInstance , handlers.Guard.RequireAdmin , handlers.Guard.RequireControl , handlers.Guard.RequireOwnerOrControlKey )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/legacy-credentials/end" , apidoc.Op{
+		Summary: "Stop credentials from before instances working",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.endLegacyCredentials , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "GET" , "/api/owner/instances/{iid}/accounts" , apidoc.Op{
+		Summary: "An instance's accounts",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 404 , 503 },
+	} , handlers.listInstanceAccounts , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/admins" , apidoc.Op{
+		Summary: "Appoint or remove an instance admin",
+		Description: "Makes an account of an instance its instance admin (on: true), or an admin again (on: false). For the owner's session in control, or a service account's admin key in control (ProjectPortal's).",
+		Tag: "Instances",
+		Role: apidoc.Admin,
+		MCPHTTP: "For ProjectPortal's control key, which calls the HTTP API; an MCP connection works inside one instance.",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 , 503 },
+	} , handlers.setInstanceAdmin , handlers.Guard.RequireAdmin , handlers.Guard.RequireControl , handlers.Guard.RequireOwnerOrControlKey )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/archive" , apidoc.Op{
+		Summary: "Archive an instance",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 , 410 },
+	} , handlers.archiveInstance , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/auth-overrides" , apidoc.Op{
+		Summary: "Tighten sign-in for one instance",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 , 410 },
+	} , handlers.setInstanceOverrides , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/enter" , apidoc.Op{
+		Summary: "Go into an instance as its owner",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 , 503 },
+	} , handlers.enterInstance , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.MountStream( app , "POST" , "/api/owner/instances/{iid}/export" , apidoc.Op{
+		Summary: "Download one instance",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		ReplyType: "application/gzip",
+		Errors: []int{ 400 , 403 , 404 , 410 },
+	} , handlers.exportInstance , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/limits" , apidoc.Op{
+		Summary: "Set an instance's limits",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 , 410 },
+	} , handlers.setInstanceLimits , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/rename" , apidoc.Op{
+		Summary: "Rename an instance",
+		Description: "Renames an instance. For the owner's session in control, or a service account's admin key in control (ProjectPortal's).",
+		Tag: "Instances",
+		Role: apidoc.Admin,
+		MCPHTTP: "For ProjectPortal's control key, which calls the HTTP API; an MCP connection works inside one instance.",
+		Errors: []int{ 400 , 401 , 403 , 404 , 410 },
+	} , handlers.renameInstance , handlers.Guard.RequireAdmin , handlers.Guard.RequireControl , handlers.Guard.RequireOwnerOrControlKey )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/restore" , apidoc.Op{
+		Summary: "Bring an archived instance back",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 400 , 403 , 404 , 409 , 410 },
+	} , handlers.restoreInstance , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
 	apidoc.Mount( app , "GET" , "/api/owner/jobs" , apidoc.Op{
 		Summary: "Background jobs",
 		Tag: "Owner",
@@ -903,18 +1000,18 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Summary: "The days on record",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		Errors: []int{ 400 , 404 },
-	} , handlers.listLogDays , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.listLogDays , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "GET" , "/api/owner/logs/days/{date}" , apidoc.Op{
 		Summary: "One day's entries",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		Errors: []int{ 400 , 404 },
-	} , handlers.getLogDay , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.getLogDay , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "POST" , "/api/owner/logs/days/{date}/delete" , apidoc.Op{
 		Summary: "Delete one day",
 		Tag: "Owner",
@@ -927,35 +1024,35 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Summary: "One day's entries as a file",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		ReplyType: "application/x-ndjson",
 		Errors: []int{ 400 , 404 },
-	} , handlers.downloadLogDay , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.downloadLogDay , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "GET" , "/api/owner/logs/ip-names" , apidoc.Op{
 		Summary: "What the owner calls addresses",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		Errors: []int{ 403 , 404 },
-	} , handlers.listIPNames , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.listIPNames , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "POST" , "/api/owner/logs/ip-names" , apidoc.Op{
 		Summary: "Name an address or a range, or rename one",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		Errors: []int{ 400 , 403 , 404 },
-	} , handlers.setIPName , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.setIPName , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "POST" , "/api/owner/logs/ip-names/delete" , apidoc.Op{
 		Summary: "Take a name off an address or a range",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		Errors: []int{ 400 , 403 , 404 },
-	} , handlers.deleteIPName , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.deleteIPName , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "POST" , "/api/owner/logs/prune" , apidoc.Op{
 		Summary: "Apply the retention rules now",
 		Tag: "Owner",
@@ -968,11 +1065,11 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Summary: "New log entries as they happen",
 		Tag: "Owner",
 		Access: apidoc.SessionOnly,
-		Role: apidoc.Owner,
+		Role: apidoc.InstanceAdmin,
 		Feature: "logs",
 		ReplyType: "text/event-stream",
 		Errors: []int{ 400 , 404 },
-	} , handlers.streamLogs , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	} , handlers.streamLogs , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireInstanceAdmin )
 	apidoc.Mount( app , "GET" , "/api/owner/portal" , apidoc.Op{
 		Summary: "ProjectPortal's accounts",
 		Description: "The service accounts ProjectPortal works through, each with its live keys and when they expire.",
@@ -990,7 +1087,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Owner,
 		Feature: "api_keys",
 		Status: 201,
-		Errors: []int{ 400 , 403 , 404 },
+		Errors: []int{ 400 , 403 , 404 , 409 },
 	} , handlers.connectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
 	apidoc.Mount( app , "POST" , "/api/owner/portal/disconnect" , apidoc.Op{
 		Summary: "Disconnect ProjectPortal",
@@ -1026,6 +1123,13 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "settings",
 		Errors: []int{ 400 , 403 , 404 , 409 },
 	} , handlers.saveSettings , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "GET" , "/api/owner/storage" , apidoc.Op{
+		Summary: "The disk, and each instance's share",
+		Tag: "Instances",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Errors: []int{ 404 },
+	} , handlers.ownerStorage , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
 	apidoc.Mount( app , "POST" , "/api/portal/owner-login-link" , apidoc.Op{
 		Summary: "A login link for the owner, for ProjectPortal",
 		Description: "Only a service account's key, and only once the owner switched on \"Sign me in from ProjectPortal\" for that account (403 otherwise). Answers a login link for the owner that works once, for 15 minutes, and user_id, the owner's id here. Two-factor sign-in still asks for a code.",

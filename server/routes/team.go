@@ -30,7 +30,7 @@ type listTeamReply struct {
 //     description="People with an active account, a page at a time: id and display name.",
 // )
 func ( handlers *Handlers ) listTeam( c fiber.Ctx , in *Page ) ( reply *listTeamReply , err error ) {
-	users , err := models.ListUsers( handlers.Store )
+	users , err := models.ListUsers( handlers.store( c ) )
 	if err != nil { return }
 	members := []teamMember{}
 	for _ , user := range users {

@@ -60,6 +60,10 @@ type Entry struct {
 	// Detail is what an auth or admin entry is about: the account, key or
 	// link it touched. Ids and names only, never a credential.
 	Detail map[string]any `json:"detail,omitempty"`
+	// Scope is the instance the entry belongs to, which picks its log
+	// (Logger.Log). Written only in the control log, for an instance that
+	// has no log of its own any more.
+	Scope string `json:"scope,omitempty"`
 }
 
 // Actor is who an entry belongs to. Method is "session", "api_key" or "anon".
@@ -119,6 +123,7 @@ func ( entry Entry ) owned() ( result Entry ) {
 	result.IP = strings.Clone( entry.IP )
 	result.UA = strings.Clone( entry.UA )
 	result.Msg = strings.Clone( entry.Msg )
+	result.Scope = strings.Clone( entry.Scope )
 	if entry.Request != nil {
 		request := *entry.Request
 		request.Method = strings.Clone( request.Method )

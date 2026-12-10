@@ -17,6 +17,7 @@ package config
 import (
 	errors "errors"
 	fmt "fmt"
+	fs "io/fs"
 	os "os"
 	filepath "path/filepath"
 	runtime "runtime"
@@ -140,13 +141,31 @@ func MarkRotation( app_dir string ) ( err error ) {
 
 // FinishRotationData moves the staged database and log files into place. A
 // file already moved is simply not there to move, so this can be repeated.
+// RotationDatabases is the folder, inside the rotation folder, that holds the
+// re-encrypted databases at their paths relative to the app dir.
+const RotationDatabases = "databases"
+
 func FinishRotationData( app_dir string , database_path string , logs_dir string ) ( err error ) {
 	directory := RotationDir( app_dir )
-	staged := filepath.Join( directory , filepath.Base( database_path ) )
-	if isFile( staged ) {
-		if err = os.Rename( staged , database_path ); err != nil { return }
-		syncDir( filepath.Dir( database_path ) )
-	}
+	// Each staged database is at its path relative to the app dir:
+	// control.db, instances/<iid>/app.db, or app.db from before instances.
+	databases := filepath.Join( directory , RotationDatabases )
+	err = filepath.WalkDir( databases , func( name string , entry fs.DirEntry , walk_err error ) ( visit_err error ) {
+		if walk_err != nil {
+			if errors.Is( walk_err , fs.ErrNotExist ) { return }
+			visit_err = walk_err
+			return
+		}
+		if entry.Type().IsRegular() == false { return }
+		relative , visit_err := filepath.Rel( databases , name )
+		if visit_err != nil { return }
+		live := filepath.Join( app_dir , relative )
+		if relative == filepath.Base( database_path ) { live = database_path }
+		if visit_err = os.Rename( name , live ); visit_err != nil { return }
+		syncDir( filepath.Dir( live ) )
+		return
+	} )
+	if err != nil { return }
 	staged_logs := filepath.Join( directory , LogsDirName )
 	entries , read_err := os.ReadDir( staged_logs )
 	if read_err != nil { return }

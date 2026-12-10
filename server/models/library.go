@@ -284,7 +284,7 @@ func UpsertLibrary( store *db.Store , library_id uint64 , kind string , inputs [
 	}
 	for _ , result := range results {
 		if result.Changed {
-			libraryChanged( library_id , false )
+			libraryChanged( store , library_id , false )
 			break
 		}
 	}
@@ -306,7 +306,7 @@ func DeleteLibraryRecord( store *db.Store , library_id uint64 , kind string , ke
 		rev = tombstone.Rev
 		return
 	} )
-	if err == nil { libraryChanged( library_id , false ) }
+	if err == nil { libraryChanged( store , library_id , false ) }
 	return
 }
 
@@ -345,7 +345,7 @@ func DeleteLibraryItemTree( store *db.Store , library_id uint64 , key string ) (
 		removed = nil
 		return
 	}
-	libraryChanged( library_id , false )
+	libraryChanged( store , library_id , false )
 	return
 }
 

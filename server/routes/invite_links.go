@@ -60,7 +60,7 @@ type inviteLinkRow struct {
 
 func ( inviteLinkRow ) APIName() ( name string ) { name = "InviteLink"; return }
 
-func ( handlers *Handlers ) inviteLinkRow( link *models.InviteLink ) ( row inviteLinkRow ) {
+func ( handlers *Handlers ) inviteLinkRow( c fiber.Ctx , link *models.InviteLink ) ( row inviteLinkRow ) {
 	row = inviteLinkRow{
 		ID:        link.ID,
 		Label:     link.Label,
@@ -75,7 +75,7 @@ func ( handlers *Handlers ) inviteLinkRow( link *models.InviteLink ) ( row invit
 	}
 	// A link outlives its maker's admin rights only on paper: it stops
 	// working the moment they lose them (see models.LoadInviteLink).
-	if creator , get_err := models.GetUser( handlers.Store , link.CreatedBy ); get_err == nil {
+	if creator , get_err := models.GetUser( handlers.store( c ) , link.CreatedBy ); get_err == nil {
 		row.CreatedByName = creator.DisplayName
 		if creator.Disabled() || creator.IsAdmin() == false { row.Live = false }
 	} else {
@@ -105,11 +105,11 @@ type listInviteLinksReply struct {
 //         "of the following page, or null on the last one.",
 // )
 func ( handlers *Handlers ) listInviteLinks( c fiber.Ctx , in *listInviteLinksRequest ) ( reply *listInviteLinksReply , err error ) {
-	links , err := models.ListInviteLinks( handlers.Store )
+	links , err := models.ListInviteLinks( handlers.store( c ) )
 	if err != nil { return }
 	rows := []inviteLinkRow{}
 	for _ , link := range links {
-		rows = append( rows , handlers.inviteLinkRow( link ) )
+		rows = append( rows , handlers.inviteLinkRow( c , link ) )
 	}
 	rows = matchRows( rows , in.Q , "label" , "created_by_name" )
 	reply = &listInviteLinksReply{}
@@ -140,6 +140,10 @@ type createdInviteLinkReply struct {
 //         "the default, or viewer), up to max_uses people, for days days.",
 // )
 func ( handlers *Handlers ) createInviteLink( c fiber.Ctx , in *inviteLinkRequest ) ( reply *createdInviteLinkReply , err error ) {
+	if handlers.inviteLinksOff( c ) {
+		err = overrideRefusal()
+		return
+	}
 	if models.ValidInviteLink( in.Label , in.MaxUses , in.Days ) == false {
 		err = refuse( fiber.StatusBadRequest , inviteLinkLimits )
 		return
@@ -152,9 +156,9 @@ func ( handlers *Handlers ) createInviteLink( c fiber.Ctx , in *inviteLinkReques
 		err = refuse( fiber.StatusBadRequest , "role must be user or viewer" )
 		return
 	}
-	credential , link , err := models.IssueInviteLinkRole( handlers.Store , in.Label , in.MaxUses , ttl , actor.User.ID , actor.LineageKey() , role )
+	credential , link , err := models.IssueInviteLinkRole( handlers.store( c ) , in.Label , in.MaxUses , ttl , actor.User.ID , actor.LineageKey() , role )
 	if err != nil { return }
-	reply = &createdInviteLinkReply{ inviteLinkRow: handlers.inviteLinkRow( link ) , JoinPath: "/join/" + credential }
+	reply = &createdInviteLinkReply{ inviteLinkRow: handlers.inviteLinkRow( c , link ) , JoinPath: "/join/" + credential }
 	handlers.audit( c , logs.KindAdmin , "invite link created" , fiber.Map{ "link_id": link.ID , "label": link.Label , "max_uses": link.MaxUses , "role": link.JoinRole() } )
 	return
 }
@@ -184,7 +188,7 @@ func ( handlers *Handlers ) renameInviteLink( c fiber.Ctx , in *renameInviteRequ
 		err = refuse( fiber.StatusBadRequest , "label must be 1-80 characters" )
 		return
 	}
-	rename_err := models.RenameInviteLink( handlers.Store , in.LinkID , in.Label , in.Expect )
+	rename_err := models.RenameInviteLink( handlers.store( c ) , in.LinkID , in.Label , in.Expect )
 	var stale *models.RenameConflictError
 	switch {
 	case errors.As( rename_err , &stale ):
@@ -228,7 +232,7 @@ func ( handlers *Handlers ) setInviteLinkLimits( c fiber.Ctx , in *inviteLimitsR
 	}
 	var ttl time.Duration
 	if in.Days != nil { ttl = time.Duration( *in.Days ) * 24 * time.Hour }
-	link , set_err := models.SetInviteLinkLimits( handlers.Store , in.LinkID , in.MaxUses , ttl , security.ActorFrom( c ).LineageKey() )
+	link , set_err := models.SetInviteLinkLimits( handlers.store( c ) , in.LinkID , in.MaxUses , ttl , security.ActorFrom( c ).LineageKey() )
 	switch {
 	case errors.Is( set_err , db.ErrNotFound ):
 		err = refuse( fiber.StatusNotFound , "no such invite link" )
@@ -241,7 +245,7 @@ func ( handlers *Handlers ) setInviteLinkLimits( c fiber.Ctx , in *inviteLimitsR
 		return
 	}
 	handlers.audit( c , logs.KindAdmin , "invite link limits changed" , fiber.Map{ "link_id": link.ID , "max_uses": link.MaxUses , "expires_at": link.ExpiresAt } )
-	row := handlers.inviteLinkRow( link )
+	row := handlers.inviteLinkRow( c , link )
 	reply = &row
 	return
 }
@@ -254,7 +258,7 @@ func ( handlers *Handlers ) setInviteLinkLimits( c fiber.Ctx , in *inviteLimitsR
 //     tag="Invite links", role=ADMIN, feature="invite_links",
 // )
 func ( handlers *Handlers ) switchOnInviteLink( c fiber.Ctx , in *linkIDPath ) ( reply *inviteLinkRow , err error ) {
-	link , switch_err := models.SwitchOnInviteLink( handlers.Store , in.LinkID , security.ActorFrom( c ).LineageKey() )
+	link , switch_err := models.SwitchOnInviteLink( handlers.store( c ) , in.LinkID , security.ActorFrom( c ).LineageKey() )
 	if errors.Is( switch_err , db.ErrNotFound ) {
 		err = refuse( fiber.StatusNotFound , "no such invite link" )
 		return
@@ -264,7 +268,7 @@ func ( handlers *Handlers ) switchOnInviteLink( c fiber.Ctx , in *linkIDPath ) (
 		return
 	}
 	handlers.audit( c , logs.KindAdmin , "invite link switched back on" , fiber.Map{ "link_id": link.ID } )
-	row := handlers.inviteLinkRow( link )
+	row := handlers.inviteLinkRow( c , link )
 	reply = &row
 	return
 }
@@ -278,7 +282,7 @@ func ( handlers *Handlers ) switchOnInviteLink( c fiber.Ctx , in *linkIDPath ) (
 //         "already made keep working. Cannot be switched back on.",
 // )
 func ( handlers *Handlers ) revokeInviteLink( c fiber.Ctx , in *linkIDPath ) ( reply *okReply , err error ) {
-	if models.RevokeInviteLink( handlers.Store , in.LinkID ) != nil {
+	if models.RevokeInviteLink( handlers.store( c ) , in.LinkID ) != nil {
 		err = refuse( fiber.StatusNotFound , "no such invite link" )
 		return
 	}
@@ -297,7 +301,7 @@ func ( handlers *Handlers ) revokeInviteLink( c fiber.Ctx , in *linkIDPath ) ( r
 //     description="Take an invite link off the list and stop it working. The accounts it made stay.",
 // )
 func ( handlers *Handlers ) deleteInviteLink( c fiber.Ctx , in *linkIDPath ) ( reply *okReply , err error ) {
-	if models.DeleteInviteLink( handlers.Store , in.LinkID , security.UserFrom( c ).ID ) != nil {
+	if models.DeleteInviteLink( handlers.store( c ) , in.LinkID , security.UserFrom( c ).ID ) != nil {
 		err = refuse( fiber.StatusNotFound , "no such invite link" )
 		return
 	}
@@ -317,13 +321,13 @@ func ( handlers *Handlers ) deleteInviteLink( c fiber.Ctx , in *linkIDPath ) ( r
 // )
 func ( handlers *Handlers ) restoreInviteLink( c fiber.Ctx , in *linkIDPath ) ( reply *inviteLinkRow , err error ) {
 	actor := security.ActorFrom( c )
-	link , restore_err := models.RestoreInviteLink( handlers.Store , in.LinkID , actor.User.ID , actor.User.IsAdmin() , actor.LineageKey() )
+	link , restore_err := models.RestoreInviteLink( handlers.store( c ) , in.LinkID , actor.User.ID , actor.User.IsAdmin() , actor.LineageKey() )
 	if restore_err != nil {
 		err = restoreRefusal( restore_err )
 		return
 	}
 	handlers.audit( c , logs.KindAdmin , "invite link restored" , fiber.Map{ "link_id": in.LinkID } )
-	row := handlers.inviteLinkRow( link )
+	row := handlers.inviteLinkRow( c , link )
 	reply = &row
 	return
 }

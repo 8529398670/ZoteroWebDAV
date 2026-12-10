@@ -70,14 +70,14 @@ type setUserThemeReply struct {
 // myThemes is what /api/me says about themes. themes is null when neither the
 // person nor an admin has saved a list: the browser has the built-in ones.
 // builtins is which built-in themes that list has seen.
-func ( handlers *Handlers ) myThemes( user *models.User ) ( themes []models.Theme , custom bool , builtins int , err error ) {
+func ( handlers *Handlers ) myThemes( c fiber.Ctx , user *models.User ) ( themes []models.Theme , custom bool , builtins int , err error ) {
 	if user.Themes != nil {
 		themes = user.Themes
 		custom = true
 		builtins = user.ThemesBuiltIns
 		return
 	}
-	themes , builtins , err = models.ThemeDefaults( handlers.Store )
+	themes , builtins , err = models.ThemeDefaults( handlers.store( c ) )
 	return
 }
 
@@ -92,13 +92,13 @@ func ( handlers *Handlers ) myThemes( user *models.User ) ( themes []models.Them
 // )
 func ( handlers *Handlers ) setMyThemes( c fiber.Ctx , in *setMyThemesRequest ) ( reply *setMyThemesReply , err error ) {
 	user := security.UserFrom( c )
-	if set_err := models.SetUserThemes( handlers.Store , user.ID , in.Themes , in.BuiltIns , in.ThemeID ); set_err != nil {
+	if set_err := models.SetUserThemes( handlers.store( c ) , user.ID , in.Themes , in.BuiltIns , in.ThemeID ); set_err != nil {
 		err = refuse( fiber.StatusBadRequest , set_err.Error() )
 		return
 	}
-	user , err = models.GetUser( handlers.Store , user.ID )
+	user , err = models.GetUser( handlers.store( c ) , user.ID )
 	if err != nil { return }
-	themes , custom , builtins , err := handlers.myThemes( user )
+	themes , custom , builtins , err := handlers.myThemes( c , user )
 	if err != nil { return }
 	handlers.audit( c , logs.KindAuth , "changed own themes" , fiber.Map{ "count": len( in.Themes ) , "custom": custom } )
 	reply = &setMyThemesReply{ Ok: true , Themes: themes , ThemesCustom: custom , ThemesBuiltIns: builtins , ThemeID: user.ThemeID }
@@ -112,7 +112,7 @@ func ( handlers *Handlers ) setMyThemes( c fiber.Ctx , in *setMyThemesRequest ) 
 //     description="Switch to another theme from your list (or the defaults), by its id.",
 // )
 func ( handlers *Handlers ) setMyTheme( c fiber.Ctx , in *setMyThemeRequest ) ( reply *setMyThemeReply , err error ) {
-	if set_err := models.SetUserThemeID( handlers.Store , security.UserFrom( c ).ID , in.ThemeID ); set_err != nil {
+	if set_err := models.SetUserThemeID( handlers.store( c ) , security.UserFrom( c ).ID , in.ThemeID ); set_err != nil {
 		err = refuse( fiber.StatusBadRequest , set_err.Error() )
 		return
 	}
@@ -128,7 +128,7 @@ func ( handlers *Handlers ) setMyTheme( c fiber.Ctx , in *setMyThemeRequest ) ( 
 //         "ones apply.",
 // )
 func ( handlers *Handlers ) getThemeDefaults( c fiber.Ctx , in *apidoc.None ) ( reply *themeDefaultsReply , err error ) {
-	themes , builtins , err := models.ThemeDefaults( handlers.Store )
+	themes , builtins , err := models.ThemeDefaults( handlers.store( c ) )
 	if err != nil { return }
 	reply = &themeDefaultsReply{ Themes: themes , BuiltIns: builtins }
 	return
@@ -142,11 +142,11 @@ func ( handlers *Handlers ) getThemeDefaults( c fiber.Ctx , in *apidoc.None ) ( 
 //         "Theme schema of the API reference. null puts the built-in themes back.",
 // )
 func ( handlers *Handlers ) setThemeDefaults( c fiber.Ctx , in *setThemeDefaultsRequest ) ( reply *setThemeDefaultsReply , err error ) {
-	if set_err := models.SetThemeDefaults( handlers.Store , in.Themes , in.BuiltIns ); set_err != nil {
+	if set_err := models.SetThemeDefaults( handlers.store( c ) , in.Themes , in.BuiltIns ); set_err != nil {
 		err = refuse( fiber.StatusBadRequest , set_err.Error() )
 		return
 	}
-	themes , builtins , err := models.ThemeDefaults( handlers.Store )
+	themes , builtins , err := models.ThemeDefaults( handlers.store( c ) )
 	if err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "changed the default themes" , fiber.Map{ "count": len( themes ) , "built_in": themes == nil } )
 	reply = &setThemeDefaultsReply{ Ok: true , Themes: themes , BuiltIns: builtins }
@@ -169,7 +169,7 @@ func ( handlers *Handlers ) setUserTheme( c fiber.Ctx , in *setUserThemeRequest 
 		err = refuse( fiber.StatusBadRequest , clean_err.Error() )
 		return
 	}
-	theme_id , set_err := models.SetUserThemeAs( handlers.Store , security.UserFrom( c ).ID , in.UserID , in.Theme )
+	theme_id , set_err := models.SetUserThemeAs( handlers.store( c ) , security.UserFrom( c ).ID , in.UserID , in.Theme )
 	if errors.Is( set_err , models.ErrThemesFull ) {
 		err = refuse( fiber.StatusBadRequest , set_err.Error() )
 		return

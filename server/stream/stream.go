@@ -140,6 +140,55 @@ func ( hub *Hub ) Close() {
 	}
 }
 
+// Hubs is one Hub per key, each made on first use: the Logs screen has one
+// per scope, so a page hears only its own log change and one instance's
+// open pages never take another's places.
+type Hubs struct {
+	limit  int
+	lock   sync.Mutex
+	hubs   map[string]*Hub
+	closed bool
+}
+
+// NewHubs makes a set of hubs of at most limit clients each.
+func NewHubs( limit int ) ( hubs *Hubs ) {
+	hubs = &Hubs{ limit: limit , hubs: map[string]*Hub{} }
+	return
+}
+
+// For is key's hub, made now if it is new. After Close it is a closed hub,
+// which refuses everyone.
+func ( hubs *Hubs ) For( key string ) ( hub *Hub ) {
+	hubs.lock.Lock()
+	defer hubs.lock.Unlock()
+	hub , ok := hubs.hubs[ key ]
+	if ok { return }
+	hub = NewHub( hubs.limit )
+	if hubs.closed {
+		hub.Close()
+		return
+	}
+	hubs.hubs[ key ] = hub
+	return
+}
+
+// Publish sends an event to everyone on key's hub, if anyone ever was.
+func ( hubs *Hubs ) Publish( key string , event string , data string ) {
+	hubs.lock.Lock()
+	hub , ok := hubs.hubs[ key ]
+	hubs.lock.Unlock()
+	if ok { hub.Publish( event , data ) }
+}
+
+// Close closes every hub, and any made later.
+func ( hubs *Hubs ) Close() {
+	hubs.lock.Lock()
+	hubs.closed = true
+	open := hubs.hubs
+	hubs.lock.Unlock()
+	for _ , hub := range open { hub.Close() }
+}
+
 // Serve turns this request into a stream of hub's events. still is asked on
 // every heartbeat whether the stream may go on; it runs after the request has
 // ended, so it must not touch c, and anything it needs from the request has to

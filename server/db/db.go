@@ -15,6 +15,8 @@ import (
 	io "io"
 	log "log"
 	os "os"
+	filepath "path/filepath"
+	atomic "sync/atomic"
 	time "time"
 
 	bolt "go.etcd.io/bbolt"
@@ -43,6 +45,10 @@ const (
 	BucketFiles       = "files"
 	// BucketIPNames is what the owner calls an address. See models/ip_name.go.
 	BucketIPNames     = "ip_names"
+	// BucketInstances is the instance registry. Only control.db writes it;
+	// it exists, empty, in every database so all of them have one shape.
+	// See server/instances.
+	BucketInstances   = "instances"
 	BucketMeta        = "meta"
 	// BucketSchema holds the schema version, unencrypted. See migrate.go.
 	BucketSchema      = "schema"
@@ -67,18 +73,102 @@ const (
 	BucketLibraryMeta = "library_meta"
 )
 
-var bucketNames = []string{ BucketUsers , BucketSessions , BucketLoginTokens , BucketAPIKeys , BucketInviteLinks , BucketSignInChallenges , BucketJobs , BucketWebhooks , BucketWebhookDeliveries , BucketFiles , BucketIPNames , BucketMeta , BucketSchema , BucketDAVAccounts , BucketDAVNames , BucketDAVPasswords , BucketDAVKeys , BucketDAVAttachments , BucketLibrary , BucketLibraryRevs , BucketLibraryMeta }
+var bucketNames = []string{ BucketUsers , BucketSessions , BucketLoginTokens , BucketAPIKeys , BucketInviteLinks , BucketSignInChallenges , BucketJobs , BucketWebhooks , BucketWebhookDeliveries , BucketFiles , BucketIPNames , BucketInstances , BucketMeta , BucketSchema , BucketDAVAccounts , BucketDAVNames , BucketDAVPasswords , BucketDAVKeys , BucketDAVAttachments , BucketLibrary , BucketLibraryRevs , BucketLibraryMeta }
 
 type Store struct {
 	bolt          *bolt.DB
 	// recordKey seals every value, bound to its bucket and key (see encode).
-	// It is secret.key's PurposeDB subkey, not secret.key itself.
+	// It is the root key's PurposeDB subkey, not the root key itself.
 	recordKey     string
 	encryptAtRest bool
+	// path is the database file.
+	path string
+	// root is the key everything this database seals derives from: secret.key
+	// for control.db, the instance's own root key for an instance database
+	// (encryption.InstanceRoot). Models that seal a field of their own (2FA
+	// secrets, file keys, webhook secrets) take it from here, never from
+	// config, so a field sealed in one instance never opens in another.
+	root string
+	// scope is what every credential stored here is issued for and checked
+	// against: "c" for control.db, the instance id for an instance, and ""
+	// for a database opened without one (tests, tools), whose credentials
+	// keep the two-part shape. See CredentialScope.
+	scope string
+	// legacy says two-part credentials, from before instances, still resolve
+	// here. Only the instance the old database became has it, and only until
+	// the owner turns legacy credentials off.
+	legacy atomic.Bool
+	// dir is the directory the database file sits in. The scope's file
+	// storage and uploads in flight live beside it (StorageDir, UploadsDir).
+	dir string
 }
 
-func newStore( handle *bolt.DB , secret_key string , encrypt_at_rest bool ) ( store *Store ) {
-	store = &Store{ bolt: handle , recordKey: encryption.SubKey( secret_key , encryption.PurposeDB ) , encryptAtRest: encrypt_at_rest }
+func newStore( handle *bolt.DB , root string , encrypt_at_rest bool ) ( store *Store ) {
+	store = &Store{ bolt: handle , recordKey: encryption.SubKey( root , encryption.PurposeDB ) , encryptAtRest: encrypt_at_rest , root: root }
+	return
+}
+
+// SetScope names the scope this database belongs to, once, right after it is
+// opened and before anything reads it. It also stops two-part credentials
+// resolving here; SetLegacy turns them back on for the one database that may
+// still take them.
+func ( store *Store ) SetScope( scope string ) {
+	store.scope = scope
+	store.legacy.Store( scope == "" )
+}
+
+// Scope is "c" for control.db, the instance id for an instance, or "".
+func ( store *Store ) Scope() ( result string ) {
+	result = store.scope
+	return
+}
+
+// SetLegacy says whether two-part credentials resolve in this database.
+func ( store *Store ) SetLegacy( on bool ) {
+	store.legacy.Store( on )
+}
+
+// AcceptsLegacy is whether two-part credentials resolve in this database.
+func ( store *Store ) AcceptsLegacy() ( result bool ) {
+	result = store.legacy.Load()
+	return
+}
+
+// Root is the key this database's own sealing derives from: hand it to
+// anything that seals a field or a file for records in this database.
+func ( store *Store ) Root() ( result string ) {
+	result = store.root
+	return
+}
+
+// EncryptAtRest is whether this database seals its records.
+func ( store *Store ) EncryptAtRest() ( result bool ) {
+	result = store.encryptAtRest
+	return
+}
+
+// Dir is the directory the database file is in.
+func ( store *Store ) Dir() ( result string ) {
+	result = store.dir
+	return
+}
+
+// StorageDir is this scope's application files, carried by backups.
+func ( store *Store ) StorageDir() ( result string ) {
+	result = filepath.Join( store.dir , config.StorageDirName )
+	return
+}
+
+// FilesDir holds this scope's finished uploads, inside StorageDir.
+func ( store *Store ) FilesDir() ( result string ) {
+	result = filepath.Join( store.StorageDir() , config.FilesDirName )
+	return
+}
+
+// UploadsDir holds this scope's uploads still arriving, beside StorageDir so
+// backups skip them.
+func ( store *Store ) UploadsDir() ( result string ) {
+	result = filepath.Join( store.dir , config.UploadsDirName )
 	return
 }
 
@@ -93,23 +183,37 @@ var FieldRekey func( old_key string , new_key string ) func( bucket string , pla
 // process (a stray `manage` command, a container that did not fully stop)
 // blocks forever instead of telling you what is wrong.
 func Open( cfg *config.Config ) ( store *Store , err error ) {
-	store , err = openWith( cfg , migrations )
+	store , err = openWith( cfg.DatabasePath , cfg.SecretKey , cfg.EncryptAtRest , migrations )
 	return
 }
 
-// openWith is Open with the list of migrations named, so a test can bring its
-// own.
-func openWith( cfg *config.Config , steps []Migration ) ( store *Store , err error ) {
-	fresh := exists( cfg.DatabasePath ) == false
+// OpenPath opens one database file sealed under root: control.db with
+// secret.key, an instance's app.db with that instance's root key. Its
+// storage lives beside it.
+func OpenPath( path string , root string , encrypt_at_rest bool ) ( store *Store , err error ) {
+	store , err = openWith( path , root , encrypt_at_rest , migrations )
+	return
+}
+
+// openWith is OpenPath with the list of migrations named, so a test can bring
+// its own.
+func openWith( path string , root string , encrypt_at_rest bool , steps []Migration ) ( store *Store , err error ) {
+	fresh := exists( path ) == false
 	if fresh == false {
-		if err = resealIfOld( cfg ); err != nil { return }
+		if err = resealIfOld( path , root , encrypt_at_rest ); err != nil { return }
 	}
-	handle , err := bolt.Open( cfg.DatabasePath , 0o600 , &bolt.Options{ Timeout: 5 * time.Second } )
+	if err = os.MkdirAll( filepath.Dir( path ) , 0o700 ); err != nil { return }
+	handle , err := bolt.Open( path , 0o600 , &bolt.Options{ Timeout: 5 * time.Second } )
 	if err != nil {
-		err = fmt.Errorf( "could not open database at %s (is another instance running?): %w" , cfg.DatabasePath , err )
+		err = fmt.Errorf( "could not open database at %s (is another server running?): %w" , path , err )
 		return
 	}
-	store = newStore( handle , cfg.SecretKey , cfg.EncryptAtRest )
+	store = newStore( handle , root , encrypt_at_rest )
+	store.dir = filepath.Dir( path )
+	store.path = path
+	// Until a scope is set, this is a database of its own: two-part
+	// credentials are its only kind.
+	store.legacy.Store( true )
 	err = handle.Update( func( tx *bolt.Tx ) ( tx_err error ) {
 		for _ , name := range bucketNames {
 			if _ , tx_err = tx.CreateBucketIfNotExists( []byte( name ) ); tx_err != nil {
@@ -120,7 +224,7 @@ func openWith( cfg *config.Config , steps []Migration ) ( store *Store , err err
 		return
 	} )
 	if err == nil {
-		err = store.migrate( cfg , fresh , steps )
+		err = store.migrate( fresh , steps )
 	}
 	if err != nil {
 		handle.Close()
@@ -298,20 +402,27 @@ func SealedTheOldWay( path string ) ( result bool ) {
 // and sealed again with the PurposeDB subkey, bound to its bucket and key, and
 // the fields models seal on their own move to their own subkeys. The file
 // before is kept beside it, as a migration keeps it.
-func resealIfOld( cfg *config.Config ) ( err error ) {
-	if SealedTheOldWay( cfg.DatabasePath ) == false { return }
-	kept := fmt.Sprintf( "%s.before-reseal-%s" , cfg.DatabasePath , time.Now().UTC().Format( "20060102-150405" ) )
-	if err = copyFile( cfg.DatabasePath , kept ); err != nil {
+func resealIfOld( path string , root string , encrypt_at_rest bool ) ( err error ) {
+	if SealedTheOldWay( path ) == false { return }
+	kept := fmt.Sprintf( "%s.before-reseal-%s" , path , time.Now().UTC().Format( "20060102-150405" ) )
+	if err = copyFile( path , kept ); err != nil {
 		err = fmt.Errorf( "could not copy the database before re-sealing it: %w" , err )
 		return
 	}
 	rewrite := func( bucket string , plain []byte ) ( []byte , error ) { return plain , nil }
-	if FieldRekey != nil { rewrite = FieldRekey( cfg.SecretKey , cfg.SecretKey ) }
-	if err = Rekey( cfg.DatabasePath , cfg.SecretKey , cfg.SecretKey , cfg.EncryptAtRest , rewrite ); err != nil {
+	if FieldRekey != nil { rewrite = FieldRekey( root , root ) }
+	if err = Rekey( path , root , root , encrypt_at_rest , rewrite ); err != nil {
 		err = fmt.Errorf( "could not re-seal the database, it is unchanged (a copy is at %s): %w" , kept , err )
 		return
 	}
 	log.Printf( "[reseal] every record is now bound to its place; the database before is kept at %s" , kept )
+	return
+}
+
+// CopyFile copies a file that nothing is writing to a new path, failing if
+// the target exists.
+func CopyFile( source string , target string ) ( err error ) {
+	err = copyFile( source , target )
 	return
 }
 
@@ -553,6 +664,12 @@ func ( store *Store ) Update( fn func( tx *bolt.Tx ) error ) ( err error ) {
 type Tx struct {
 	store *Store
 	tx    *bolt.Tx
+}
+
+// Store is the database this transaction belongs to.
+func ( tx *Tx ) Store() ( store *Store ) {
+	store = tx.store
+	return
 }
 
 func ( store *Store ) Write( fn func( tx *Tx ) error ) ( err error ) {

@@ -3,12 +3,14 @@ package jobs
 import (
 	errors "errors"
 	fmt "fmt"
+	sort "sort"
 	filepath "path/filepath"
 	time "time"
 
 	backup "zoterowebdav/server/backup"
 	config "zoterowebdav/server/config"
 	db "zoterowebdav/server/db"
+	instances "zoterowebdav/server/instances"
 	logs "zoterowebdav/server/logs"
 	models "zoterowebdav/server/models"
 )
@@ -18,12 +20,58 @@ const housekeepingInterval = time.Hour
 // Housekeeping registers the jobs every app has. prune-logs is left out when
 // the activity log is off: logs.enabled needs a restart, so it cannot appear
 // later.
-func Housekeeping( registry *Registry , store *db.Store , logger *logs.Logger , settings *config.Holder ) {
-	registry.Register( "purge" , housekeepingInterval , purge( store ) )
+//
+// purge and files run once for control.db and once per active instance
+// (PerScope, spec INST-9); instances deletes the files of instances archived
+// past instances.purge_after_days.
+func Housekeeping( registry *Registry , manager *instances.Manager , logger *logs.Logger , settings *config.Holder ) {
+	registry.Register( "purge" , housekeepingInterval , PerScope( manager , purge ) )
+	registry.Register( "instances" , housekeepingInterval , purgeInstances( manager , logger , settings ) )
 	if logger.Enabled() {
 		registry.Register( "prune-logs" , housekeepingInterval , pruneLogs( logger ) )
 	}
-	registry.Register( "backup" , housekeepingInterval , scheduledBackup( store , logger , settings ) )
+	registry.Register( "backup" , housekeepingInterval , scheduledBackup( manager , logger , settings ) )
+}
+
+// PerScope runs a job once for control.db and once for each active instance,
+// with that database (spec INST-9). One database failing, even by panicking,
+// is reported and the rest still run. The note says how many ran, and the
+// first database's own note when there is only one.
+func PerScope( manager *instances.Manager , job func( store *db.Store ) Func ) ( run Func ) {
+	run = func() ( note string , err error ) {
+		ran := 0
+		failures := manager.EachScope( func( scope string , store *db.Store ) ( run_err error ) {
+			store_note , run_err := job( store )()
+			ran += 1
+			if ran == 1 { note = store_note }
+			return
+		} )
+		if ran > 1 { note = fmt.Sprintf( "ran in %d databases" , ran ) }
+		scopes := make( []string , 0 , len( failures ) )
+		for scope := range failures { scopes = append( scopes , scope ) }
+		sort.Strings( scopes )
+		for _ , scope := range scopes {
+			err = errors.Join( err , fmt.Errorf( "%s: %w" , scope , failures[ scope ] ) )
+		}
+		return
+	}
+	return
+}
+
+// purgeInstances deletes, for good, instances archived longer ago than
+// instances.purge_after_days (INST-34).
+func purgeInstances( manager *instances.Manager , logger *logs.Logger , settings *config.Holder ) ( run Func ) {
+	run = func() ( note string , err error ) {
+		purged , err := manager.PurgeArchived( time.Now().UTC() , settings.Get().Instances.PurgeAfter )
+		note = fmt.Sprintf( "purged %d" , len( purged ) )
+		for _ , iid := range purged {
+			// Its log went with its directory: close what was still open.
+			logger.Drop( iid )
+			logger.System( logs.LevelWarn , "instance purged" , map[string]any{ "instance": iid } )
+		}
+		return
+	}
+	return
 }
 
 // purge drops expired sessions, login links and sign-in challenges, the API
@@ -56,10 +104,11 @@ func purge( store *db.Store ) ( run Func ) {
 	return
 }
 
-// pruneLogs is the activity log's retention: compress, expire, recycle.
+// pruneLogs is the activity log's retention: compress, expire, recycle, in
+// the control log and every instance's.
 func pruneLogs( logger *logs.Logger ) ( run Func ) {
 	run = func() ( note string , err error ) {
-		pruned , err := logger.Prune()
+		pruned , err := logger.PruneAll()
 		if err != nil { return }
 		note = fmt.Sprintf( "%d days deleted, %d compressed" , pruned.Deleted , pruned.Compressed )
 		if pruned.Deleted > 0 || pruned.Compressed > 0 {
@@ -73,14 +122,14 @@ func pruneLogs( logger *logs.Logger ) ( run Func ) {
 // scheduledBackup checks hourly; backups.interval_hours decides whether a
 // check makes one. The settings are read on every run, so switching backups on
 // needs no restart.
-func scheduledBackup( store *db.Store , logger *logs.Logger , settings *config.Holder ) ( run Func ) {
+func scheduledBackup( manager *instances.Manager , logger *logs.Logger , settings *config.Holder ) ( run Func ) {
 	run = func() ( note string , err error ) {
 		cfg := settings.Get()
 		if cfg.Backups.Enabled == false {
 			note = "off"
 			return
 		}
-		made , removed , err := backup.RunScheduled( store , cfg )
+		made , removed , err := backup.RunScheduled( manager , cfg )
 		if made == nil {
 			if err == nil {
 				note = "not due"

@@ -125,7 +125,7 @@ func ( handlers *Handlers ) upsertLibrary( c fiber.Ctx , library string , kind s
 	}
 	data , err := json.Marshal( body.Data )
 	if err != nil { return }
-	results , put_err := models.UpsertLibrary( handlers.Store , library_id , kind , []models.LibraryInput{ { Key: key , Version: body.Version , Data: data } } )
+	results , put_err := models.UpsertLibrary( handlers.store( c ) , library_id , kind , []models.LibraryInput{ { Key: key , Version: body.Version , Data: data } } )
 	switch {
 	case errors.Is( put_err , models.ErrLibraryKey ) , errors.Is( put_err , models.ErrLibraryData ):
 		err = refuse( fiber.StatusBadRequest , put_err.Error() )
@@ -169,7 +169,7 @@ func ( handlers *Handlers ) putLibraryCollection( c fiber.Ctx , in *putCollectio
 func ( handlers *Handlers ) deleteLibrary( c fiber.Ctx , library string , kind string , key string ) ( reply *libraryPutReply , err error ) {
 	library_id , err := handlers.libraryOf( c , library )
 	if err != nil { return }
-	rev , delete_err := models.DeleteLibraryRecord( handlers.Store , library_id , kind , key )
+	rev , delete_err := models.DeleteLibraryRecord( handlers.store( c ) , library_id , kind , key )
 	switch {
 	case errors.Is( delete_err , db.ErrNotFound ):
 		err = refuse( fiber.StatusNotFound , "no such " + kind )
@@ -203,7 +203,7 @@ func ( handlers *Handlers ) deleteLibraryItem( c fiber.Ctx , in *deleteItemReque
 	}
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	removed , delete_err := models.DeleteLibraryItemTree( handlers.Store , library_id , in.ItemKey )
+	removed , delete_err := models.DeleteLibraryItemTree( handlers.store( c ) , library_id , in.ItemKey )
 	switch {
 	case errors.Is( delete_err , db.ErrNotFound ):
 		err = refuse( fiber.StatusNotFound , "no such item" )
@@ -220,7 +220,7 @@ func ( handlers *Handlers ) deleteLibraryItem( c fiber.Ctx , in *deleteItemReque
 		}
 		reply.Removed = append( reply.Removed , built )
 	}
-	if stored , get_err := models.GetLibraryRecord( handlers.Store , library_id , models.LibraryKindItem , in.ItemKey ); get_err == nil {
+	if stored , get_err := models.GetLibraryRecord( handlers.store( c ) , library_id , models.LibraryKindItem , in.ItemKey ); get_err == nil {
 		reply.Rev = stored.Rev
 	}
 	return
@@ -261,7 +261,7 @@ func ( handlers *Handlers ) deleteLibraryCollection( c fiber.Ctx , in *collectio
 func ( handlers *Handlers ) getLibraryItem( c fiber.Ctx , in *itemKeyPath ) ( reply *libraryRecordReply , err error ) {
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	record , get_err := models.GetLibraryRecord( handlers.Store , user_id , models.LibraryKindItem , in.ItemKey )
+	record , get_err := models.GetLibraryRecord( handlers.store( c ) , user_id , models.LibraryKindItem , in.ItemKey )
 	if errors.Is( get_err , db.ErrNotFound ) || ( get_err == nil && record.Deleted ) {
 		err = refuse( fiber.StatusNotFound , "no such item" )
 		return
@@ -272,7 +272,7 @@ func ( handlers *Handlers ) getLibraryItem( c fiber.Ctx , in *itemKeyPath ) ( re
 	}
 	built , err := newLibraryRecordReply( record )
 	if err != nil { return }
-	if attachment , attachment_err := models.GetDAVAttachment( handlers.Store , user_id , record.Key ); attachment_err == nil {
+	if attachment , attachment_err := models.GetDAVAttachment( handlers.store( c ) , user_id , record.Key ); attachment_err == nil {
 		built.HasFile = attachment.HasZip
 	}
 	reply = &built
@@ -297,11 +297,11 @@ type libraryListReply struct {
 func ( handlers *Handlers ) listLibrary( c fiber.Ctx , kind string , in *listLibraryRequest ) ( reply *libraryListReply , err error ) {
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	records , err := models.ListLibrary( handlers.Store , user_id , kind )
+	records , err := models.ListLibrary( handlers.store( c ) , user_id , kind )
 	if err != nil { return }
 	files := map[string]bool{}
 	if kind == models.LibraryKindItem {
-		attachments , list_err := models.ListDAVAttachments( handlers.Store , user_id )
+		attachments , list_err := models.ListDAVAttachments( handlers.store( c ) , user_id )
 		if list_err != nil {
 			err = list_err
 			return
@@ -338,7 +338,7 @@ func ( handlers *Handlers ) listLibrary( c fiber.Ctx , kind string , in *listLib
 		sort , direction = "modified" , Direction{ Dir: "desc" }
 	}
 	reply = &libraryListReply{}
-	if reply.Rev , _ , err = models.LibraryRev( handlers.Store , user_id ); err != nil { return }
+	if reply.Rev , _ , err = models.LibraryRev( handlers.store( c ) , user_id ); err != nil { return }
 	reply.Records , reply.Paged = sortedPage( rows , sort , direction , in.Page )
 	return
 }
@@ -401,13 +401,13 @@ func ( handlers *Handlers ) libraryChanges( c fiber.Ctx , in *libraryChangesRequ
 	for {
 		var changed <-chan struct{}
 		// Taken before looking, so a change in between still wakes us.
-		if in.Wait > 0 { changed = models.WatchLibrary( user_id ) }
-		reply , err = handlers.changesOnce( user_id , in )
+		if in.Wait > 0 { changed = models.WatchLibrary( handlers.store( c ) , user_id ) }
+		reply , err = handlers.changesOnce( handlers.store( c ) , user_id , in )
 		quiet := err == nil && len( reply.Records ) == 0 && reply.FullResync == false && reply.Rev <= in.Since &&
 			( in.Files == 0 || reply.FilesStamp == in.Files )
 		left := time.Until( deadline )
 		if in.Wait == 0 || quiet == false || left <= 0 {
-			if changed != nil { models.UnwatchLibrary( user_id , changed ) }
+			if changed != nil { models.UnwatchLibrary( handlers.store( c ) , user_id , changed ) }
 			return
 		}
 		timer := time.NewTimer( left )
@@ -415,23 +415,23 @@ func ( handlers *Handlers ) libraryChanges( c fiber.Ctx , in *libraryChangesRequ
 		case <-changed:
 			timer.Stop()
 		case <-timer.C:
-			models.UnwatchLibrary( user_id , changed )
+			models.UnwatchLibrary( handlers.store( c ) , user_id , changed )
 			return
 		}
 	}
 }
 
-func ( handlers *Handlers ) changesOnce( user_id uint64 , in *libraryChangesRequest ) ( reply *libraryChangesReply , err error ) {
+func ( handlers *Handlers ) changesOnce( store *db.Store , user_id uint64 , in *libraryChangesRequest ) ( reply *libraryChangesReply , err error ) {
 	limit := in.Limit
 	if limit == 0 { limit = 500 }
-	last , purged , err := models.LibraryRev( handlers.Store , user_id )
+	last , purged , err := models.LibraryRev( store , user_id )
 	if err != nil { return }
-	reply = &libraryChangesReply{ Records: []libraryRecordReply{} , Rev: last , FilesStamp: models.LibraryFilesStamp( user_id ) }
+	reply = &libraryChangesReply{ Records: []libraryRecordReply{} , Rev: last , FilesStamp: models.LibraryFilesStamp( store , user_id ) }
 	if in.Since > 0 && in.Since < purged {
 		reply.FullResync = true
 		return
 	}
-	records , more , err := models.LibraryChanges( handlers.Store , user_id , in.Since , limit )
+	records , more , err := models.LibraryChanges( store , user_id , in.Since , limit )
 	if err != nil { return }
 	for _ , record := range records {
 		built , build_err := newLibraryRecordReply( record )
@@ -492,8 +492,8 @@ func ( handlers *Handlers ) listAttachments( c fiber.Ctx , in *listAttachmentsRe
 			return
 		}
 	}
-	stamp := models.LibraryFilesStamp( library_id )
-	rows , err := models.ListDAVAttachments( handlers.Store , library_id )
+	stamp := models.LibraryFilesStamp( handlers.store( c ) , library_id )
+	rows , err := models.ListDAVAttachments( handlers.store( c ) , library_id )
 	if err != nil { return }
 	built := make( []attachmentRow , 0 , len( rows ) )
 	for _ , row := range rows {
@@ -531,7 +531,7 @@ type checkAttachmentsReply struct {
 func ( handlers *Handlers ) checkAttachments( c fiber.Ctx , in *checkAttachmentsRequest ) ( reply *checkAttachmentsReply , err error ) {
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	rows , err := models.ListDAVAttachments( handlers.Store , library_id )
+	rows , err := models.ListDAVAttachments( handlers.store( c ) , library_id )
 	if err != nil { return }
 	by_key := map[string]*models.DAVAttachment{}
 	for _ , row := range rows { by_key[ row.Key ] = row }
@@ -566,8 +566,8 @@ type attachmentFileRow struct {
 }
 
 // preferredName is the attachment item's filename, when a client pushed it.
-func ( handlers *Handlers ) preferredName( user_id uint64 , key string ) ( name string ) {
-	if record , err := models.GetLibraryRecord( handlers.Store , user_id , models.LibraryKindItem , key ); err == nil {
+func ( handlers *Handlers ) preferredName( store *db.Store , user_id uint64 , key string ) ( name string ) {
+	if record , err := models.GetLibraryRecord( store , user_id , models.LibraryKindItem , key ); err == nil {
 		name = record.Filename
 	}
 	return
@@ -581,13 +581,13 @@ func ( handlers *Handlers ) preferredName( user_id uint64 , key string ) ( name 
 func ( handlers *Handlers ) listAttachmentFiles( c fiber.Ctx , in *itemKeyPath ) ( reply *attachmentFilesReply , err error ) {
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	attachment , open_err := handlers.DAV.OpenAttachment( user_id , in.ItemKey )
+	attachment , open_err := handlers.DAV.OpenAttachment( handlers.store( c ) , user_id , in.ItemKey )
 	if open_err != nil {
 		err = refuse( fiber.StatusNotFound , "no file for that attachment" )
 		return
 	}
 	defer attachment.Close()
-	reply = &attachmentFilesReply{ Key: in.ItemKey , Main: attachment.Main( handlers.preferredName( user_id , in.ItemKey ) ) , Files: []attachmentFileRow{} }
+	reply = &attachmentFilesReply{ Key: in.ItemKey , Main: attachment.Main( handlers.preferredName( handlers.store( c ) , user_id , in.ItemKey ) ) , Files: []attachmentFileRow{} }
 	for _ , entry := range attachment.Entries {
 		reply.Files = append( reply.Files , attachmentFileRow( entry ) )
 	}
@@ -611,13 +611,13 @@ type attachmentFileRequest struct {
 func ( handlers *Handlers ) getAttachmentFile( c fiber.Ctx , in *attachmentFileRequest ) ( err error ) {
 	user_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	attachment , open_err := handlers.DAV.OpenAttachment( user_id , in.ItemKey )
+	attachment , open_err := handlers.DAV.OpenAttachment( handlers.store( c ) , user_id , in.ItemKey )
 	if open_err != nil {
 		err = refuse( fiber.StatusNotFound , "no file for that attachment" )
 		return
 	}
 	name := in.Name
-	if name == "" { name = attachment.Main( handlers.preferredName( user_id , in.ItemKey ) ) }
+	if name == "" { name = attachment.Main( handlers.preferredName( handlers.store( c ) , user_id , in.ItemKey ) ) }
 	reader , size , entry_err := attachment.OpenEntry( name )
 	if entry_err != nil {
 		attachment.Close()

@@ -12,6 +12,7 @@ import (
 
 	webdav "golang.org/x/net/webdav"
 
+	db "zoterowebdav/server/db"
 	models "zoterowebdav/server/models"
 )
 
@@ -35,6 +36,8 @@ var zoteroFile = regexp.MustCompile( `^/zotero/([A-Z0-9]{8})\.(prop|zip)$` )
 //   - the attachment index, kept as zotero/<KEY>.prop and .zip come and go.
 type userFS struct {
 	server *Server
+	// store is the database of the instance the account is in.
+	store  *db.Store
 	userID uint64
 	root   string
 	state  *userState
@@ -99,7 +102,7 @@ func ( fs *userFS ) OpenFile( ctx context.Context , name string , flag int , per
 	full , rel , err := fs.resolve( name )
 	if err != nil { return }
 	if flag & writeFlags == 0 {
-		file , err = fs.server.openRead( full , rel )
+		file , err = fs.server.openRead( fs.store , full , rel )
 		return
 	}
 	// A write replaces a whole file: x/net/webdav only ever asks for that
@@ -138,7 +141,7 @@ func ( fs *userFS ) RemoveAll( ctx context.Context , name string ) ( err error )
 	if err != nil { return }
 	size := treeSize( full )
 	if err = os.RemoveAll( full ); err != nil { return }
-	fs.server.addUsage( fs.userID , fs.state , -size )
+	fs.server.addUsage( fs.store , fs.userID , fs.state , -size )
 	fs.noteRemoved( rel , info.IsDir() )
 	return
 }
@@ -186,9 +189,9 @@ func ( fs *userFS ) noteWritten( rel string , plain_size int64 , head []byte ) {
 	if match == nil { return }
 	var err error
 	if match[ 2 ] == "prop" {
-		err = models.NoteDAVProp( fs.server.Store , fs.userID , match[ 1 ] , head )
+		err = models.NoteDAVProp( fs.store , fs.userID , match[ 1 ] , head )
 	} else {
-		err = models.NoteDAVZip( fs.server.Store , fs.userID , match[ 1 ] , plain_size )
+		err = models.NoteDAVZip( fs.store , fs.userID , match[ 1 ] , plain_size )
 	}
 	if err != nil { log.Printf( "[webdav] attachment index: %v" , err ) }
 }
@@ -202,9 +205,9 @@ func ( fs *userFS ) noteRemoved( rel string , was_dir bool ) {
 	if match == nil { return }
 	var err error
 	if match[ 2 ] == "prop" {
-		err = models.ForgetDAVProp( fs.server.Store , fs.userID , match[ 1 ] )
+		err = models.ForgetDAVProp( fs.store , fs.userID , match[ 1 ] )
 	} else {
-		err = models.ForgetDAVZip( fs.server.Store , fs.userID , match[ 1 ] )
+		err = models.ForgetDAVZip( fs.store , fs.userID , match[ 1 ] )
 	}
 	if err != nil { log.Printf( "[webdav] attachment index: %v" , err ) }
 }
@@ -219,7 +222,7 @@ func ( fs *userFS ) noteMoved( rel string , is_dir bool ) {
 }
 
 func ( fs *userFS ) reindex() {
-	if err := fs.server.reindex( fs.userID ); err != nil {
+	if err := fs.server.reindex( fs.store , fs.userID ); err != nil {
 		log.Printf( "[webdav] attachment index of account %d: %v" , fs.userID , err )
 	}
 }

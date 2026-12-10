@@ -91,18 +91,19 @@ func ( handlers *Handlers ) uploadAttachment( c fiber.Ctx , in *uploadAttachment
 	if err != nil { return }
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	record , get_err := models.GetLibraryRecord( handlers.Store , library_id , models.LibraryKindItem , in.Key )
+	record , get_err := models.GetLibraryRecord( handlers.store( c ) , library_id , models.LibraryKindItem , in.Key )
 	if get_err != nil || record.Deleted || record.ItemType != "attachment" {
 		err = refuse( fiber.StatusNotFound , "no attachment item " + in.Key )
 		return
 	}
 
-	id := fmt.Sprintf( "%d/%s" , library_id , in.Key )
+	// Library ids repeat across instances, so the instance is in the key.
+	id := fmt.Sprintf( "%s/%d/%s" , handlers.store( c ).Scope() , library_id , in.Key )
 	attachmentUploads.mu.Lock()
 	upload := attachmentUploads.open[ id ]
 	if in.Offset == 0 && ( upload == nil || upload.received > 0 ) {
 		if upload != nil { os.Remove( upload.path ) }
-		dir , dir_err := handlers.importDir()
+		dir , dir_err := handlers.importDir( handlers.store( c ) )
 		if dir_err != nil {
 			attachmentUploads.mu.Unlock()
 			err = dir_err
@@ -149,8 +150,8 @@ func ( handlers *Handlers ) uploadAttachment( c fiber.Ctx , in *uploadAttachment
 	modified := time.Now()
 	if upload.mtime > 0 { modified = time.UnixMilli( upload.mtime ) }
 	source := dav.SourceFile{ Name: upload.filename , ModTime: modified , Open: func() ( io.ReadCloser , error ) { return os.Open( upload.path ) } }
-	if _ , err = handlers.DAV.PutAttachment( library_id , in.Key , upload.filename , []dav.SourceFile{ source } , "" , modified.UnixMilli() ); err != nil { return }
-	stored , err := models.GetDAVAttachment( handlers.Store , library_id , in.Key )
+	if _ , err = handlers.DAV.PutAttachment( handlers.store( c ) , library_id , in.Key , upload.filename , []dav.SourceFile{ source } , "" , modified.UnixMilli() ); err != nil { return }
+	stored , err := models.GetDAVAttachment( handlers.store( c ) , library_id , in.Key )
 	if err != nil { return }
 
 	data := map[string]any{}
@@ -165,7 +166,7 @@ func ( handlers *Handlers ) uploadAttachment( c fiber.Ctx , in *uploadAttachment
 	}
 	raw , err := json.Marshal( data )
 	if err != nil { return }
-	if _ , err = models.UpsertLibrary( handlers.Store , library_id , models.LibraryKindItem , []models.LibraryInput{ { Key: in.Key , Version: record.Version , Data: raw } } ); err != nil { return }
+	if _ , err = models.UpsertLibrary( handlers.store( c ) , library_id , models.LibraryKindItem , []models.LibraryInput{ { Key: in.Key , Version: record.Version , Data: raw } } ); err != nil { return }
 	reply.Done , reply.MD5 = true , stored.MD5
 	return
 }

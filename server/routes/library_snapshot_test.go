@@ -85,7 +85,7 @@ func TestAttachmentsSince( t *testing.T ) {
 	if status , _ := alice.do( t , http.MethodGet , "/api/library/attachments?since=yesterday" , nil ); status != fiber.StatusBadRequest { t.Fatalf( "%d" , status ) }
 
 	// The hourly rebuild of the index changes nothing that did not change.
-	before := models.LibraryFilesStamp( library )
+	before := models.LibraryFilesStamp( fixture.store , library )
 	rows_now , _ := models.ListDAVAttachments( fixture.store , library )
 	copied := []*models.DAVAttachment{}
 	for _ , row := range rows_now {
@@ -94,7 +94,7 @@ func TestAttachmentsSince( t *testing.T ) {
 		copied = append( copied , &again )
 	}
 	if err := models.ReplaceDAVAttachments( fixture.store , library , copied ); err != nil { t.Fatal( err ) }
-	if models.LibraryFilesStamp( library ) != before { t.Fatalf( "a rebuild with nothing new moved files_stamp" ) }
+	if models.LibraryFilesStamp( fixture.store , library ) != before { t.Fatalf( "a rebuild with nothing new moved files_stamp" ) }
 	latest := time.Time{}
 	for _ , row := range rows_now {
 		if row.UpdatedAt.After( latest ) { latest = row.UpdatedAt }

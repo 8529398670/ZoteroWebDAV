@@ -6,6 +6,7 @@ import (
 	os "os"
 	filepath "path/filepath"
 
+	db "zoterowebdav/server/db"
 	models "zoterowebdav/server/models"
 )
 
@@ -17,13 +18,13 @@ var ErrAttachmentTaken = errors.New( "the new key already has files" )
 // files keep their bytes (encryption at rest is not tied to the name), so
 // this is two renames and the index row moving. moved is false when from has
 // no files.
-func ( server *Server ) MoveAttachment( user_id uint64 , from string , to string ) ( moved bool , err error ) {
+func ( server *Server ) MoveAttachment( store *db.Store , user_id uint64 , from string , to string ) ( moved bool , err error ) {
 	if models.ZoteroKeyPattern.MatchString( from ) == false || models.ZoteroKeyPattern.MatchString( to ) == false {
 		err = errors.New( "keys are 8 of A-Z and 2-9" )
 		return
 	}
-	folder := filepath.Join( server.Root( user_id ) , "zotero" )
-	if err = noLinks( server.Root( user_id ) , "/zotero" ); err != nil { return }
+	folder := filepath.Join( server.Root( store , user_id ) , "zotero" )
+	if err = noLinks( server.Root( store , user_id ) , "/zotero" ); err != nil { return }
 	present := []string{}
 	for _ , ext := range []string{ ".zip" , ".prop" } {
 		if info , stat_err := os.Lstat( filepath.Join( folder , to + ext ) ); stat_err == nil && info.Mode().IsRegular() {
@@ -39,14 +40,14 @@ func ( server *Server ) MoveAttachment( user_id uint64 , from string , to string
 	for _ , ext := range present {
 		if err = os.Rename( filepath.Join( folder , from + ext ) , filepath.Join( folder , to + ext ) ); err != nil {
 			err = fmt.Errorf( "moving %s: %w" , ext , err )
-			server.reindex( user_id )
+			server.reindex( store , user_id )
 			return
 		}
 	}
 	moved = true
-	if index_err := models.MoveDAVAttachment( server.Store , user_id , from , to ); index_err != nil {
+	if index_err := models.MoveDAVAttachment( store , user_id , from , to ); index_err != nil {
 		// The folder is right; the index is rebuilt from it.
-		err = server.reindex( user_id )
+		err = server.reindex( store , user_id )
 	}
 	return
 }

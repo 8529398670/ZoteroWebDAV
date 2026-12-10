@@ -9,6 +9,7 @@ import (
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	db "zoterowebdav/server/db"
 	models "zoterowebdav/server/models"
 )
 
@@ -46,8 +47,8 @@ func ( handlers *Handlers ) librarySnapshot( c fiber.Ctx , in *librarySnapshotRe
 	if err != nil { return }
 	// Read first: anything written while the lists below are read has a
 	// later rev, so the client sees it again from changes, never misses it.
-	stamp := models.LibraryFilesStamp( library_id )
-	rev , _ , err := models.LibraryRev( handlers.Store , library_id )
+	stamp := models.LibraryFilesStamp( handlers.store( c ) , library_id )
+	rev , _ , err := models.LibraryRev( handlers.store( c ) , library_id )
 	if err != nil { return }
 	tag := `"` + strconv.FormatUint( rev , 10 ) + "-" + strconv.FormatInt( stamp , 10 ) + `"`
 	c.Set( fiber.HeaderETag , tag )
@@ -58,9 +59,9 @@ func ( handlers *Handlers ) librarySnapshot( c fiber.Ctx , in *librarySnapshotRe
 		return
 	}
 	snapshot := &librarySnapshot{ Rev: rev , FilesStamp: stamp }
-	if snapshot.Items , err = handlers.snapshotRecords( library_id , models.LibraryKindItem ); err != nil { return }
-	if snapshot.Collections , err = handlers.snapshotRecords( library_id , models.LibraryKindCollection ); err != nil { return }
-	rows , err := models.ListDAVAttachments( handlers.Store , library_id )
+	if snapshot.Items , err = handlers.snapshotRecords( handlers.store( c ) , library_id , models.LibraryKindItem ); err != nil { return }
+	if snapshot.Collections , err = handlers.snapshotRecords( handlers.store( c ) , library_id , models.LibraryKindCollection ); err != nil { return }
+	rows , err := models.ListDAVAttachments( handlers.store( c ) , library_id )
 	if err != nil { return }
 	snapshot.Attachments = make( []attachmentRow , 0 , len( rows ) )
 	for _ , row := range rows { snapshot.Attachments = append( snapshot.Attachments , attachmentRow( *row ) ) }
@@ -79,8 +80,8 @@ func ( handlers *Handlers ) librarySnapshot( c fiber.Ctx , in *librarySnapshotRe
 	return
 }
 
-func ( handlers *Handlers ) snapshotRecords( library_id uint64 , kind string ) ( replies []libraryRecordReply , err error ) {
-	records , err := models.ListLibrary( handlers.Store , library_id , kind )
+func ( handlers *Handlers ) snapshotRecords( store *db.Store , library_id uint64 , kind string ) ( replies []libraryRecordReply , err error ) {
+	records , err := models.ListLibrary( store , library_id , kind )
 	if err != nil { return }
 	replies = make( []libraryRecordReply , 0 , len( records ) )
 	for _ , record := range records {

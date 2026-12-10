@@ -61,10 +61,54 @@ const sessionLabelMax = 80
 var ErrSessionNotFound = errors.New( "session not found" )
 
 
-func splitCredential( raw string ) ( id string , secret string , ok bool ) {
-	parts := strings.SplitN( raw , "." , 2 )
-	if len( parts ) != 2 || parts[ 0 ] == "" || parts[ 1 ] == "" { return }
-	id , secret , ok = parts[ 0 ] , parts[ 1 ] , true
+// splitCredential takes a credential apart for a lookup in store, and refuses
+// one that was not issued for it (INST-12, INST-16):
+//
+//   - three parts, "<scope>.<id>.<secret>": the scope must be store's own;
+//   - two parts, "<id>.<secret>", from before instances: only where store
+//     still takes them (db.Store.AcceptsLegacy).
+//
+// This is the second wall between instances. The first is that a request only
+// ever holds its own instance's database; this one means a credential from
+// instance A presented to instance B's database fails even if the wrong
+// database were bound.
+func splitCredential( store *db.Store , raw string ) ( id string , secret string , ok bool ) {
+	parts := strings.Split( raw , "." )
+	switch {
+	case len( parts ) == 3 && store.Scope() != "" && parts[ 0 ] == store.Scope():
+		id , secret = parts[ 1 ] , parts[ 2 ]
+	case len( parts ) == 2 && store.AcceptsLegacy():
+		id , secret = parts[ 0 ] , parts[ 1 ]
+	default:
+		return
+	}
+	ok = id != "" && secret != ""
+	if ok == false { id , secret = "" , "" }
+	return
+}
+
+// splitAnyScope is splitCredential without the scope check, for reading the
+// id out of a credential this server already resolved (the caller's own
+// session). It never decides who someone is.
+func splitAnyScope( raw string ) ( id string , secret string , ok bool ) {
+	parts := strings.Split( raw , "." )
+	switch len( parts ) {
+	case 3:
+		id , secret = parts[ 1 ] , parts[ 2 ]
+	case 2:
+		id , secret = parts[ 0 ] , parts[ 1 ]
+	default:
+		return
+	}
+	ok = id != "" && secret != ""
+	return
+}
+
+// joinCredential is the one place a credential is spelled: scoped when the
+// database has a scope, the two-part shape when it has none.
+func joinCredential( store *db.Store , id string , secret string ) ( credential string ) {
+	credential = id + "." + secret
+	if store.Scope() != "" { credential = store.Scope() + "." + credential }
 	return
 }
 
@@ -72,7 +116,7 @@ func splitCredential( raw string ) ( id string , secret string , ok bool ) {
 // startSignInTx, FinishChallenge, JoinInviteLink -- store it in the
 // same transaction that checks the link and the account are still good, so
 // there is deliberately no CreateSession that writes one on its own.
-func newSession( user_id uint64 , ttl time.Duration ) ( session_id string , credential string , session *Session ) {
+func newSession( store *db.Store , user_id uint64 , ttl time.Duration ) ( session_id string , credential string , session *Session ) {
 	session_id = encryption.GenerateURLToken( 16 )
 	secret := encryption.GenerateURLToken( 32 )
 	now := time.Now().UTC()
@@ -83,7 +127,7 @@ func newSession( user_id uint64 , ttl time.Duration ) ( session_id string , cred
 		CreatedAt:  now,
 		ExpiresAt:  now.Add( ttl ),
 	}
-	credential = session_id + "." + secret
+	credential = joinCredential( store , session_id , secret )
 	return
 }
 
@@ -92,7 +136,7 @@ func newSession( user_id uint64 , ttl time.Duration ) ( session_id string , cred
 // disabled user. Callers only ever need to ask "am I logged in", and folding
 // every failure into the same answer avoids leaking which check failed.
 func LoadSession( store *db.Store , credential string ) ( session *Session , user *User ) {
-	session_id , secret , ok := splitCredential( credential )
+	session_id , secret , ok := splitCredential( store , credential )
 	if ok == false { return }
 
 	found := &Session{}
@@ -119,7 +163,7 @@ func LoadSession( store *db.Store , credential string ) ( session *Session , use
 // that worked should not fail over what the devices list will show. An update
 // rather than a write, so it cannot bring back a session that has just ended.
 func RecordSessionDevice( store *db.Store , credential string , ip string , user_agent string ) {
-	session_id , _ , ok := splitCredential( credential )
+	session_id , _ , ok := splitCredential( store , credential )
 	if ok == false { return }
 	now := time.Now().UTC()
 	store.UpdateValue( db.BucketSessions , []byte( session_id ) ,
@@ -264,7 +308,7 @@ func RevokeOtherSessions( store *db.Store , user_id uint64 , keep_session_id str
 }
 
 func DestroySession( store *db.Store , credential string ) ( err error ) {
-	session_id , _ , ok := splitCredential( credential )
+	session_id , _ , ok := splitCredential( store , credential )
 	if ok == false { return }
 	err = store.Delete( db.BucketSessions , []byte( session_id ) )
 	return

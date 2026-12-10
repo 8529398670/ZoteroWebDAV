@@ -6,6 +6,8 @@ import (
 	io "io"
 	path "path"
 	strings "strings"
+
+	db "zoterowebdav/server/db"
 )
 
 // A Zotero attachment on WebDAV is zotero/<KEY>.zip: everything in the
@@ -34,8 +36,8 @@ func ( attachment *Attachment ) Close() ( err error ) {
 }
 
 // OpenAttachment opens zotero/<KEY>.zip in an account's folder.
-func ( server *Server ) OpenAttachment( user_id uint64 , key string ) ( attachment *Attachment , err error ) {
-	file , _ , err := server.Open( user_id , "/zotero/" + key + ".zip" )
+func ( server *Server ) OpenAttachment( store *db.Store , user_id uint64 , key string ) ( attachment *Attachment , err error ) {
+	file , _ , err := server.Open( store , user_id , "/zotero/" + key + ".zip" )
 	if err != nil { return }
 	reader , err := zip.NewReader( file , file.Size() )
 	if err != nil {

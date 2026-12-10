@@ -105,7 +105,14 @@ func ( server *Server ) ServeHTTP( w http.ResponseWriter , r *http.Request ) {
 		headers.Set( "Retry-After" , strconv.Itoa( int( 15 * time.Minute / time.Second ) ) )
 		http.Error( w , "too many failed sign-ins from this address -- try again later" , http.StatusTooManyRequests )
 		return
-	case authOff:
+	case authOffline:
+		headers.Set( "Retry-After" , "30" )
+		http.Error( w , "this instance is being restored -- try again shortly" , http.StatusServiceUnavailable )
+		return
+	}
+	// From here the request holds its instance's database until it is done.
+	defer who.release()
+	if result == authOff {
 		http.Error( w , "WebDAV is switched off for this account" , http.StatusForbidden )
 		return
 	}
@@ -117,13 +124,14 @@ func ( server *Server ) ServeHTTP( w http.ResponseWriter , r *http.Request ) {
 		return
 	}
 
-	state := server.state( who.account.ID )
+	store := who.store
+	state := server.state( store , who.account.ID )
 	if server.allow( state , cfg ) == false {
 		headers.Set( "Retry-After" , "1" )
 		http.Error( w , "slow down" , http.StatusTooManyRequests )
 		return
 	}
-	if err := server.ensureRoot( who.account.ID , state ); err != nil {
+	if err := server.ensureRoot( store , who.account.ID , state ); err != nil {
 		log.Printf( "[webdav] could not create the folder of account %d: %v" , who.account.ID , err )
 		http.Error( w , "internal error" , http.StatusInternalServerError )
 		return
@@ -174,7 +182,7 @@ func ( server *Server ) ServeHTTP( w http.ResponseWriter , r *http.Request ) {
 
 	handler := &webdav.Handler{
 		Prefix:     base,
-		FileSystem: &userFS{ server: server , userID: who.account.ID , root: server.Root( who.account.ID ) , state: state },
+		FileSystem: &userFS{ server: server , store: store , userID: who.account.ID , root: server.Root( store , who.account.ID ) , state: state },
 		LockSystem: state.locks,
 	}
 	handler.ServeHTTP( w , r.WithContext( ctx ) )
@@ -195,14 +203,14 @@ func ( server *Server ) admitUpload( r *http.Request , who *signedIn , state *us
 	}
 	quota := who.account.QuotaFor( cfg.WebDAV.DefaultQuotaBytes )
 	if quota > 0 {
-		used := server.usedBytes( who.account.ID , state )
+		used := server.usedBytes( who.store , who.account.ID , state )
 		if used + state.reservedBytes() + stored > quota {
 			status , message = http.StatusInsufficientStorage , "your WebDAV folder is full"
 			return
 		}
 	}
 	if cfg.WebDAV.MinFreeBytes > 0 {
-		if free , _ , err := disk.Space( cfg.WebDAV.Dir ); err == nil && int64( free ) - stored < cfg.WebDAV.MinFreeBytes {
+		if free , _ , err := disk.Space( who.store.Dir() ); err == nil && int64( free ) - stored < cfg.WebDAV.MinFreeBytes {
 			status , message = http.StatusInsufficientStorage , "the server is out of space"
 			return
 		}
@@ -316,6 +324,8 @@ func ( server *Server ) logRequest( r *http.Request , recorder *recorder , who *
 		Msg: "webdav",
 	}
 	if who != nil {
+		// The instance's own log, as every request inside it.
+		entry.Scope = who.store.Scope()
 		entry.Actor = &logs.Actor{ UserID: who.user.ID , Name: who.user.DisplayName , Role: who.user.Role , Method: "webdav" , KeyID: who.passwordID }
 	}
 	server.Logger.Log( entry )

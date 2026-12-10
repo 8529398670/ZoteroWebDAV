@@ -3,6 +3,7 @@ package apidoc
 import (
 	bytes "bytes"
 	json "encoding/json"
+	errors "errors"
 	fmt "fmt"
 	math "math"
 	reflect "reflect"
@@ -212,6 +213,11 @@ func ( route *endpoint[ In , Out ] ) handle( c fiber.Ctx , found *declared ) ( e
 	if serve_err != nil {
 		if sender , ok := serve_err.( Sender ); ok {
 			err = sender.Send( c )
+			return
+		}
+		var coded Coded
+		if errors.As( serve_err , &coded ) {
+			err = c.Status( coded.HTTPStatus() ).JSON( ErrorBody( coded.HTTPStatus() , coded.Error() , coded.HTTPCode() ) )
 			return
 		}
 		err = serve_err

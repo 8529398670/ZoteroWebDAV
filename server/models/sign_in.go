@@ -86,10 +86,10 @@ func startSignInTx( tx *db.Tx , user *User , rules SignInRules ) ( signed *SignI
 			IssuedBy:    rules.IssuedBy,
 		}
 		if err = tx.Put( db.BucketSignInChallenges , []byte( challenge_id ) , challenge ); err != nil { return }
-		signed = &SignIn{ UserID: user.ID , Challenge: challenge_id + "." + secret , IssuedBy: rules.IssuedBy }
+		signed = &SignIn{ UserID: user.ID , Challenge: joinCredential( tx.Store() , challenge_id , secret ) , IssuedBy: rules.IssuedBy }
 		return
 	}
-	session_id , credential , session := newSession( user.ID , rules.SessionTTL )
+	session_id , credential , session := newSession( tx.Store() , user.ID , rules.SessionTTL )
 	session.MintedByKey = rules.MintedByKey
 	session.IssuedBy = rules.IssuedBy
 	if err = tx.Put( db.BucketSessions , []byte( session_id ) , session ); err != nil { return }
@@ -101,7 +101,7 @@ func startSignInTx( tx *db.Tx , user *User , rules SignInRules ) ( signed *SignI
 // is not a live one. The route needs to know before it checks a code, to
 // count the guess.
 func ChallengeUserID( store *db.Store , credential string ) ( user_id uint64 , ok bool ) {
-	challenge_id , secret , split_ok := splitCredential( credential )
+	challenge_id , secret , split_ok := splitCredential( store , credential )
 	if split_ok == false { return }
 	challenge := &signInChallenge{}
 	if store.Get( db.BucketSignInChallenges , []byte( challenge_id ) , challenge ) != nil { return }
@@ -114,8 +114,8 @@ func ChallengeUserID( store *db.Store , credential string ) ( user_id uint64 , o
 // transaction, so two requests with the same code cannot both sign in, and an
 // account disabled meanwhile is refused. Returns ErrChallengeInvalid or
 // ErrWrongCode; a wrong code leaves the challenge alive for another try.
-func FinishChallenge( store *db.Store , credential string , code string , session_ttl time.Duration , secret_key string ) ( signed *SignIn , method string , err error ) {
-	challenge_id , secret , ok := splitCredential( credential )
+func FinishChallenge( store *db.Store , credential string , code string , session_ttl time.Duration ) ( signed *SignIn , method string , err error ) {
+	challenge_id , secret , ok := splitCredential( store , credential )
 	if ok == false {
 		err = ErrChallengeInvalid
 		return
@@ -132,10 +132,10 @@ func FinishChallenge( store *db.Store , credential string , code string , sessio
 			tx_err = ErrChallengeInvalid
 			return
 		}
-		if method , tx_err = checkCode( user , code , secret_key ); tx_err != nil { return }
+		if method , tx_err = checkCode( user , code , store.Root() ); tx_err != nil { return }
 		if tx_err = tx.Put( db.BucketUsers , key , user ); tx_err != nil { return }
 		if tx_err = tx.Delete( db.BucketSignInChallenges , []byte( challenge_id ) ); tx_err != nil { return }
-		session_id , session_credential , session := newSession( user.ID , session_ttl )
+		session_id , session_credential , session := newSession( store , user.ID , session_ttl )
 		session.MintedByKey = challenge.MintedByKey
 		session.IssuedBy = challenge.IssuedBy
 		if tx_err = tx.Put( db.BucketSessions , []byte( session_id ) , session ); tx_err != nil { return }

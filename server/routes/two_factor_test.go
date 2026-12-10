@@ -27,7 +27,7 @@ func TestTwoFactorSecretIsEncryptedOnItsOwn( t *testing.T ) {
 	secret , _ := fixture.signIn( t , fixture.alice.ID ).enrol( t )
 	stored , _ := models.GetUser( fixture.store , fixture.alice.ID )
 	if stored.TOTPSecret == secret { t.Fatalf( "stored in the clear" ) }
-	opened , err := encryption.ChaChaDecryptBase64String( encryption.SubKey( fixture.cfg.SecretKey , encryption.PurposeTOTP ) , stored.TOTPSecret )
+	opened , err := encryption.ChaChaDecryptBase64String( encryption.SubKey( fixture.store.Root() , encryption.PurposeTOTP ) , stored.TOTPSecret )
 	if err != nil || opened != secret { t.Errorf( "%q %v" , opened , err ) }
 }
 
@@ -159,7 +159,6 @@ func TestResetTwoFactorRules( t *testing.T ) {
 	owner := fixture.signIn( t , fixture.owner.ID )
 	alice := fixture.signIn( t , fixture.alice.ID )
 	alice.enrol( t )
-	owner.enrol( t )
 	admin.enrol( t )
 
 	reset := func( client *browser , user_id uint64 ) ( status int ) {

@@ -63,12 +63,12 @@ func ( handlers *Handlers ) libraryAccount( c fiber.Ctx , name string ) ( accoun
 	if name == "" { name = strings.ToLower( strings.TrimSpace( c.Query( "library" ) ) ) }
 	var get_err error
 	if name == "" {
-		account , get_err = models.GetDAVAccount( handlers.Store , user.ID )
+		account , get_err = models.GetDAVAccount( handlers.store( c ) , user.ID )
 		if errors.Is( get_err , db.ErrNotFound ) {
 			account , get_err = nil , nil
 		}
 	} else {
-		account , get_err = models.DAVAccountByName( handlers.Store , name )
+		account , get_err = models.DAVAccountByName( handlers.store( c ) , name )
 		if get_err == nil && account.UserID != user.ID {
 			account , get_err = nil , db.ErrNotFound
 		}
@@ -131,13 +131,13 @@ type webdavLibraryRow struct {
 
 func ( webdavLibraryRow ) APIName() ( name string ) { name = "WebDAVLibrary"; return }
 
-func ( handlers *Handlers ) webdavLibraryRow( account *models.DAVAccount ) ( row webdavLibraryRow ) {
+func ( handlers *Handlers ) webdavLibraryRow( store *db.Store , account *models.DAVAccount ) ( row webdavLibraryRow ) {
 	url := handlers.cfg().WebDAV.BaseURL() + "/" + account.Name
-	row = webdavLibraryRow{ webdavAccountRow: *handlers.webdavAccountRow( account ) , URL: url , HostPath: strings.TrimPrefix( strings.TrimPrefix( url , "https://" ) , "http://" ) }
+	row = webdavLibraryRow{ webdavAccountRow: *handlers.webdavAccountRow( store , account ) , URL: url , HostPath: strings.TrimPrefix( strings.TrimPrefix( url , "https://" ) , "http://" ) }
 	return
 }
 
-func ( handlers *Handlers ) webdavAccountRow( account *models.DAVAccount ) ( row *webdavAccountRow ) {
+func ( handlers *Handlers ) webdavAccountRow( store *db.Store , account *models.DAVAccount ) ( row *webdavAccountRow ) {
 	cfg := handlers.cfg()
 	row = &webdavAccountRow{
 		ID:         account.ID,
@@ -148,28 +148,28 @@ func ( handlers *Handlers ) webdavAccountRow( account *models.DAVAccount ) ( row
 		NameLocked: account.NameLocked,
 		QuotaBytes: account.QuotaFor( cfg.WebDAV.DefaultQuotaBytes ),
 		QuotaSet:   account.QuotaBytes != nil,
-		UsedBytes:  handlers.DAV.Usage( account.ID ),
+		UsedBytes:  handlers.DAV.Usage( store , account.ID ),
 	}
 	return
 }
 
 // webdavMe is the WebDAV screen's state, about account (nil: the primary,
 // which has no name yet).
-func ( handlers *Handlers ) webdavMe( user *models.User , account *models.DAVAccount ) ( reply *webdavMeReply , err error ) {
+func ( handlers *Handlers ) webdavMe( store *db.Store , user *models.User , account *models.DAVAccount ) ( reply *webdavMeReply , err error ) {
 	cfg := handlers.cfg()
 	base := cfg.WebDAV.BaseURL()
 	reply = &webdavMeReply{ BaseURL: base , EncryptAtRest: cfg.WebDAV.EncryptAtRest , MaxFileBytes: cfg.WebDAV.MaxFileBytes , Scheme: "http" , MaxLibraries: cfg.WebDAV.MaxLibraries , Libraries: []webdavLibraryRow{} , AutoURL: cfg.WebDAV.PublicURL == "" , Prefix: cfg.WebDAV.Prefix , DirectPort: cfg.WebDAV.DirectPort }
 	if strings.HasPrefix( base , "https://" ) { reply.Scheme = "https" }
-	owned , err := models.ListDAVLibrariesForOwner( handlers.Store , user.ID )
+	owned , err := models.ListDAVLibrariesForOwner( store , user.ID )
 	if err != nil { return }
 	for _ , library := range owned {
-		reply.Libraries = append( reply.Libraries , handlers.webdavLibraryRow( library ) )
+		reply.Libraries = append( reply.Libraries , handlers.webdavLibraryRow( store , library ) )
 	}
 	if account == nil {
 		reply.SuggestedName = models.SuggestDAVName( user.DisplayName )
 		return
 	}
-	reply.Account = handlers.webdavAccountRow( account )
+	reply.Account = handlers.webdavAccountRow( store , account )
 	reply.URL = base + "/" + account.Name
 	reply.ZoteroURL = reply.URL + "/zotero/"
 	reply.HostPath = strings.TrimPrefix( strings.TrimPrefix( reply.URL , "https://" ) , "http://" )
@@ -188,7 +188,7 @@ func ( handlers *Handlers ) webdavMe( user *models.User , account *models.DAVAcc
 func ( handlers *Handlers ) getWebDAV( c fiber.Ctx , in *libraryQuery ) ( reply *webdavMeReply , err error ) {
 	account , err := handlers.libraryAccount( c , in.Library )
 	if err != nil { return }
-	reply , err = handlers.webdavMe( security.UserFrom( c ) , account )
+	reply , err = handlers.webdavMe( handlers.store( c ) , security.UserFrom( c ) , account )
 	return
 }
 
@@ -213,7 +213,7 @@ func ( handlers *Handlers ) setWebDAVName( c fiber.Ctx , in *webdavNameRequest )
 	name := strings.ToLower( strings.TrimSpace( in.Name ) )
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	account , created , claim_err := models.RenameDAVLibrary( handlers.Store , user.ID , library_id , name , handlers.cfg().WebDAV.EnabledByDefault , false )
+	account , created , claim_err := models.RenameDAVLibrary( handlers.store( c ) , user.ID , library_id , name , handlers.cfg().WebDAV.EnabledByDefault , false )
 	switch {
 	case errors.Is( claim_err , models.ErrDAVNameLocked ):
 		err = refuse( fiber.StatusForbidden , claim_err.Error() )
@@ -228,14 +228,14 @@ func ( handlers *Handlers ) setWebDAVName( c fiber.Ctx , in *webdavNameRequest )
 		err = claim_err
 		return
 	}
-	if root_err := handlers.DAV.EnsureRoot( account.ID ); root_err != nil {
+	if root_err := handlers.DAV.EnsureRoot( handlers.store( c ) , account.ID ); root_err != nil {
 		err = serverError( c , root_err )
 		return
 	}
 	message := "webdav name changed"
 	if created { message = "webdav name chosen" }
 	handlers.audit( c , logs.KindAdmin , message , fiber.Map{ "name": name , "library_id": account.ID } )
-	reply , err = handlers.webdavMe( user , account )
+	reply , err = handlers.webdavMe( handlers.store( c ) , user , account )
 	return
 }
 
@@ -275,11 +275,11 @@ type webdavLibrariesReply struct {
 //         "library=<name> to pick one; without it they use the first.",
 // )
 func ( handlers *Handlers ) listWebDAVLibraries( c fiber.Ctx , in *apidoc.None ) ( reply *webdavLibrariesReply , err error ) {
-	owned , err := models.ListDAVLibrariesForOwner( handlers.Store , security.UserFrom( c ).ID )
+	owned , err := models.ListDAVLibrariesForOwner( handlers.store( c ) , security.UserFrom( c ).ID )
 	if err != nil { return }
 	reply = &webdavLibrariesReply{ Libraries: []webdavLibraryRow{} , MaxLibraries: handlers.cfg().WebDAV.MaxLibraries }
 	for _ , library := range owned {
-		reply.Libraries = append( reply.Libraries , handlers.webdavLibraryRow( library ) )
+		reply.Libraries = append( reply.Libraries , handlers.webdavLibraryRow( handlers.store( c ) , library ) )
 	}
 	return
 }
@@ -295,16 +295,16 @@ func ( handlers *Handlers ) listWebDAVLibraries( c fiber.Ctx , in *apidoc.None )
 func ( handlers *Handlers ) createWebDAVLibrary( c fiber.Ctx , in *createLibraryRequest ) ( reply *webdavLibraryRow , err error ) {
 	cfg := handlers.cfg()
 	user := security.UserFrom( c )
-	account , create_err := models.CreateDAVLibrary( handlers.Store , user.ID , strings.ToLower( strings.TrimSpace( in.Name ) ) , in.Label , cfg.WebDAV.EnabledByDefault , cfg.WebDAV.MaxLibraries )
+	account , create_err := models.CreateDAVLibrary( handlers.store( c ) , user.ID , strings.ToLower( strings.TrimSpace( in.Name ) ) , in.Label , cfg.WebDAV.EnabledByDefault , cfg.WebDAV.MaxLibraries )
 	if create_err != nil {
 		err = davLibraryRefusal( create_err )
 		return
 	}
-	if root_err := handlers.DAV.EnsureRoot( account.ID ); root_err != nil {
+	if root_err := handlers.DAV.EnsureRoot( handlers.store( c ) , account.ID ); root_err != nil {
 		err = serverError( c , root_err )
 		return
 	}
-	row := handlers.webdavLibraryRow( account )
+	row := handlers.webdavLibraryRow( handlers.store( c ) , account )
 	reply = &row
 	handlers.audit( c , logs.KindAdmin , "webdav library created" , fiber.Map{ "library_id": account.ID , "name": account.Name } )
 	return
@@ -325,12 +325,12 @@ type labelLibraryRequest struct {
 //     tag="WebDAV", feature="webdav", errors=(404,),
 // )
 func ( handlers *Handlers ) labelWebDAVLibrary( c fiber.Ctx , in *labelLibraryRequest ) ( reply *webdavLibraryRow , err error ) {
-	account , label_err := models.SetDAVLabel( handlers.Store , security.UserFrom( c ).ID , in.LibraryID , in.Label )
+	account , label_err := models.SetDAVLabel( handlers.store( c ) , security.UserFrom( c ).ID , in.LibraryID , in.Label )
 	if label_err != nil {
 		err = davLibraryRefusal( label_err )
 		return
 	}
-	row := handlers.webdavLibraryRow( account )
+	row := handlers.webdavLibraryRow( handlers.store( c ) , account )
 	reply = &row
 	return
 }
@@ -343,7 +343,7 @@ func ( handlers *Handlers ) labelWebDAVLibrary( c fiber.Ctx , in *labelLibraryRe
 //         "next WebDAV upkeep run. There is no undo. Your first library cannot be deleted (403).",
 // )
 func ( handlers *Handlers ) deleteWebDAVLibrary( c fiber.Ctx , in *libraryIDPath ) ( reply *okReply , err error ) {
-	account , delete_err := models.DeleteDAVLibrary( handlers.Store , security.UserFrom( c ).ID , in.LibraryID )
+	account , delete_err := models.DeleteDAVLibrary( handlers.store( c ) , security.UserFrom( c ).ID , in.LibraryID )
 	if delete_err != nil {
 		err = davLibraryRefusal( delete_err )
 		return
@@ -393,9 +393,9 @@ type listDAVPasswordsRequest struct {
 }
 
 // libraryNames maps the caller's library ids to their WebDAV names.
-func ( handlers *Handlers ) libraryNames( user_id uint64 ) ( names map[uint64]string ) {
+func ( handlers *Handlers ) libraryNames( store *db.Store , user_id uint64 ) ( names map[uint64]string ) {
 	names = map[uint64]string{}
-	if owned , err := models.ListDAVLibrariesForOwner( handlers.Store , user_id ); err == nil {
+	if owned , err := models.ListDAVLibrariesForOwner( store , user_id ); err == nil {
 		for _ , library := range owned { names[ library.ID ] = library.Name }
 	}
 	return
@@ -413,9 +413,9 @@ func ( handlers *Handlers ) listDAVPasswords( c fiber.Ctx , in *listDAVPasswords
 	if in.All != "true" {
 		if only , err = handlers.libraryOf( c , in.Library ); err != nil { return }
 	}
-	passwords , err := models.ListDAVPasswordsForUser( handlers.Store , user.ID )
+	passwords , err := models.ListDAVPasswordsForUser( handlers.store( c ) , user.ID )
 	if err != nil { return }
-	names := handlers.libraryNames( user.ID )
+	names := handlers.libraryNames( handlers.store( c ) , user.ID )
 	rows := []davPasswordRow{}
 	for _ , password := range passwords {
 		if only != 0 && password.LibraryID != only { continue }
@@ -459,7 +459,7 @@ func ( handlers *Handlers ) createDAVPassword( c fiber.Ctx , in *createDAVPasswo
 	user := security.UserFrom( c )
 	library_id , err := handlers.libraryOf( c , in.Library )
 	if err != nil { return }
-	credential , password , issue_err := models.IssueDAVPassword( handlers.Store , user.ID , library_id , name , ttl )
+	credential , password , issue_err := models.IssueDAVPassword( handlers.store( c ) , user.ID , library_id , name , ttl )
 	switch {
 	case errors.Is( issue_err , models.ErrDAVPasswordNoFolder ):
 		err = refuse( fiber.StatusConflict , issue_err.Error() )
@@ -474,7 +474,7 @@ func ( handlers *Handlers ) createDAVPassword( c fiber.Ctx , in *createDAVPasswo
 		err = issue_err
 		return
 	}
-	account , err := models.GetDAVAccount( handlers.Store , library_id )
+	account , err := models.GetDAVAccount( handlers.store( c ) , library_id )
 	if err != nil { return }
 	reply = &newDAVPasswordReply{ davPasswordRow: newDAVPasswordRow( password , map[uint64]string{ account.ID: account.Name } ) , Credential: credential , Username: account.Name }
 	handlers.audit( c , logs.KindAdmin , "app password created" , fiber.Map{ "password_id": password.ID , "name": password.Name , "library_id": library_id } )
@@ -491,11 +491,11 @@ func ( handlers *Handlers ) changeDAVPassword( c fiber.Ctx , in *davPasswordPath
 	var change_err error
 	switch message {
 	case "app password revoked":
-		password , change_err = models.RevokeDAVPassword( handlers.Store , in.PasswordID , user.ID )
+		password , change_err = models.RevokeDAVPassword( handlers.store( c ) , in.PasswordID , user.ID )
 	case "app password deleted":
-		password , change_err = models.DeleteDAVPassword( handlers.Store , in.PasswordID , user.ID )
+		password , change_err = models.DeleteDAVPassword( handlers.store( c ) , in.PasswordID , user.ID )
 	default:
-		password , change_err = models.RestoreDAVPassword( handlers.Store , in.PasswordID , user.ID )
+		password , change_err = models.RestoreDAVPassword( handlers.store( c ) , in.PasswordID , user.ID )
 	}
 	switch {
 	case errors.Is( change_err , db.ErrNotFound ):
@@ -508,7 +508,7 @@ func ( handlers *Handlers ) changeDAVPassword( c fiber.Ctx , in *davPasswordPath
 		err = change_err
 		return
 	}
-	row := newDAVPasswordRow( password , handlers.libraryNames( user.ID ) )
+	row := newDAVPasswordRow( password , handlers.libraryNames( handlers.store( c ) , user.ID ) )
 	reply = &row
 	handlers.audit( c , logs.KindAdmin , message , fiber.Map{ "password_id": password.ID } )
 	return
@@ -617,7 +617,7 @@ type webdavFilesReply struct {
 func ( handlers *Handlers ) listWebDAVFiles( c fiber.Ctx , in *listWebDAVFilesRequest ) ( reply *webdavFilesReply , err error ) {
 	user_id , err := handlers.davFolder( c , in.Library )
 	if err != nil { return }
-	entries , list_err := handlers.DAV.List( user_id , in.Path )
+	entries , list_err := handlers.DAV.List( handlers.store( c ) , user_id , in.Path )
 	if list_err != nil {
 		err = fileRefusal( list_err )
 		return
@@ -646,7 +646,7 @@ type downloadWebDAVRequest struct {
 func ( handlers *Handlers ) downloadWebDAVFile( c fiber.Ctx , in *downloadWebDAVRequest ) ( err error ) {
 	user_id , err := handlers.davFolder( c , in.Library )
 	if err != nil { return }
-	file , info , open_err := handlers.DAV.Open( user_id , in.Path )
+	file , info , open_err := handlers.DAV.Open( handlers.store( c ) , user_id , in.Path )
 	if open_err != nil {
 		err = fileRefusal( open_err )
 		return
@@ -718,7 +718,7 @@ func ( webdavTrashRow ) APIName() ( name string ) { name = "WebDAVTrashEntry"; r
 func ( handlers *Handlers ) trashWebDAVFile( c fiber.Ctx , in *trashWebDAVRequest ) ( reply *webdavTrashRow , err error ) {
 	user_id , err := handlers.davFolder( c , in.Library )
 	if err != nil { return }
-	entry , trash_err := handlers.DAV.Trash( user_id , in.Path )
+	entry , trash_err := handlers.DAV.Trash( handlers.store( c ) , user_id , in.Path )
 	if trash_err != nil {
 		err = fileRefusal( trash_err )
 		return
@@ -747,7 +747,7 @@ type listWebDAVTrashRequest struct {
 func ( handlers *Handlers ) listWebDAVTrash( c fiber.Ctx , in *listWebDAVTrashRequest ) ( reply *webdavTrashReply , err error ) {
 	user_id , err := handlers.davFolder( c , in.Library )
 	if err != nil { return }
-	entries , err := handlers.DAV.ListTrash( user_id )
+	entries , err := handlers.DAV.ListTrash( handlers.store( c ) , user_id )
 	if err != nil { return }
 	rows := make( []webdavTrashRow , 0 , len( entries ) )
 	for _ , entry := range entries {
@@ -771,7 +771,7 @@ type webdavTrashPath struct {
 func ( handlers *Handlers ) restoreWebDAVFile( c fiber.Ctx , in *webdavTrashPath ) ( reply *webdavTrashRow , err error ) {
 	user_id , err := handlers.davFolder( c , in.Library )
 	if err != nil { return }
-	entry , restore_err := handlers.DAV.Restore( user_id , in.TrashID )
+	entry , restore_err := handlers.DAV.Restore( handlers.store( c ) , user_id , in.TrashID )
 	if restore_err != nil {
 		err = fileRefusal( restore_err )
 		return
@@ -790,7 +790,7 @@ func ( handlers *Handlers ) restoreWebDAVFile( c fiber.Ctx , in *webdavTrashPath
 func ( handlers *Handlers ) emptyWebDAVTrashEntry( c fiber.Ctx , in *webdavTrashPath ) ( reply *okReply , err error ) {
 	user_id , err := handlers.davFolder( c , in.Library )
 	if err != nil { return }
-	if empty_err := handlers.DAV.EmptyTrashEntry( user_id , in.TrashID ); empty_err != nil {
+	if empty_err := handlers.DAV.EmptyTrashEntry( handlers.store( c ) , user_id , in.TrashID ); empty_err != nil {
 		err = fileRefusal( empty_err )
 		return
 	}
@@ -833,13 +833,13 @@ type listAdminWebDAVRequest struct {
 //         "and how much it holds. Never what is in the folders.",
 // )
 func ( handlers *Handlers ) listAdminWebDAV( c fiber.Ctx , in *listAdminWebDAVRequest ) ( reply *adminWebDAVReply , err error ) {
-	accounts , err := models.ListDAVAccounts( handlers.Store )
+	accounts , err := models.ListDAVAccounts( handlers.store( c ) )
 	if err != nil { return }
-	names , err := handlers.displayNames()
+	names , err := handlers.displayNames( c )
 	if err != nil { return }
 	rows := []adminWebDAVRow{}
 	for _ , account := range accounts {
-		rows = append( rows , adminWebDAVRow{ UserID: account.UserID , DisplayName: names[ account.UserID ] , webdavAccountRow: *handlers.webdavAccountRow( account ) } )
+		rows = append( rows , adminWebDAVRow{ UserID: account.UserID , DisplayName: names[ account.UserID ] , webdavAccountRow: *handlers.webdavAccountRow( handlers.store( c ) , account ) } )
 	}
 	rows = matchRows( rows , in.Q , "display_name" , "name" )
 	reply = &adminWebDAVReply{ DefaultQuota: handlers.cfg().WebDAV.DefaultQuotaBytes }
@@ -870,7 +870,7 @@ func ( handlers *Handlers ) setAdminWebDAV( c fiber.Ctx , in *setAdminWebDAVRequ
 		bytes := int64( *in.QuotaGB ) * 1024 * 1024 * 1024
 		quota = &bytes
 	}
-	account , set_err := models.SetDAVAccess( handlers.Store , security.UserFrom( c ).ID , in.LibraryID , in.Enabled , in.NameLocked , quota , in.DefaultQuota )
+	account , set_err := models.SetDAVAccess( handlers.store( c ) , security.UserFrom( c ).ID , in.LibraryID , in.Enabled , in.NameLocked , quota , in.DefaultQuota )
 	switch {
 	case errors.Is( set_err , db.ErrNotFound ):
 		err = refuse( fiber.StatusNotFound , "no such WebDAV library" )
@@ -882,9 +882,9 @@ func ( handlers *Handlers ) setAdminWebDAV( c fiber.Ctx , in *setAdminWebDAVRequ
 		err = set_err
 		return
 	}
-	names , err := handlers.displayNames()
+	names , err := handlers.displayNames( c )
 	if err != nil { return }
-	reply = &adminWebDAVRow{ UserID: account.UserID , DisplayName: names[ account.UserID ] , webdavAccountRow: *handlers.webdavAccountRow( account ) }
+	reply = &adminWebDAVRow{ UserID: account.UserID , DisplayName: names[ account.UserID ] , webdavAccountRow: *handlers.webdavAccountRow( handlers.store( c ) , account ) }
 	handlers.audit( c , logs.KindAdmin , "webdav access changed" , fiber.Map{ "user_id": account.UserID , "library_id": account.ID , "enabled": account.Enabled , "name_locked": account.NameLocked , "quota_bytes": reply.QuotaBytes } )
 	return
 }

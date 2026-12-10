@@ -56,29 +56,33 @@ func ( handlers *Handlers ) RequireTwoFactor( c fiber.Ctx ) ( err error ) {
 //     tag="Sign-in", access=PUBLIC, feature="two_factor", no_switch=True, use=[sameOrigin( loginElsewhere )],
 // )
 func ( handlers *Handlers ) finishSignIn( c fiber.Ctx , in *finishSignInRequest ) ( reply *okReply , err error ) {
-	user_id , ok := models.ChallengeUserID( handlers.Store , in.Challenge )
+	// The challenge names its instance, like the link or password before it.
+	user_id , ok := uint64( 0 ) , false
+	if store , bind_err := handlers.Guard.Bind( c , in.Challenge ); bind_err == nil {
+		user_id , ok = models.ChallengeUserID( store , in.Challenge )
+	}
 	if ok == false {
 		err = refuse( fiber.StatusBadRequest , "challenge_invalid" )
 		return
 	}
 	// Reserved before the code is checked, so guesses sent in parallel
 	// cannot all get past the lockout (see models.AttemptGuard).
-	if handlers.Codes.Reserve( user_id ) == false {
+	if handlers.Codes.Reserve( security.AccountKey( c , user_id ) ) == false {
 		err = refuse( fiber.StatusTooManyRequests , "two_factor_locked" )
 		return
 	}
 	outcome := models.AttemptVoid
-	defer func() { handlers.Codes.Settle( user_id , outcome ) }()
+	defer func() { handlers.Codes.Settle( security.AccountKey( c , user_id ) , outcome ) }()
 
 	cfg := handlers.cfg()
-	signed , method , finish_err := models.FinishChallenge( handlers.Store , in.Challenge , in.Code , cfg.SessionTTL , cfg.SecretKey )
+	signed , method , finish_err := models.FinishChallenge( handlers.store( c ) , in.Challenge , in.Code , cfg.SessionTTL )
 	switch {
 	case errors.Is( finish_err , models.ErrChallengeInvalid ):
 		err = refuse( fiber.StatusBadRequest , "challenge_invalid" )
 		return
 	case errors.Is( finish_err , models.ErrWrongCode ):
 		outcome = models.AttemptFailed
-		handlers.auditAs( c , handlers.logUser( user_id , "anon" ) , logs.KindAuth , logs.LevelWarn , "wrong two-factor code" , nil )
+		handlers.auditAs( c , handlers.logUser( c , user_id , "anon" ) , logs.KindAuth , logs.LevelWarn , "wrong two-factor code" , nil )
 		err = refuse( fiber.StatusForbidden , "two_factor_wrong" )
 		return
 	case finish_err != nil:
@@ -88,9 +92,9 @@ func ( handlers *Handlers ) finishSignIn( c fiber.Ctx , in *finishSignInRequest 
 	outcome = models.AttemptPassed
 	message := "signed in with a two-factor code"
 	if method == models.CodeMethodRecovery { message = "signed in with a recovery code" }
-	issuer , detail := handlers.issuer( signed.IssuedBy )
+	issuer , detail := handlers.issuer( c , signed.IssuedBy )
 	if issuer != "" { message += ", through a link issued by " + issuer }
-	handlers.auditAs( c , handlers.logUser( user_id , security.MethodSession ) , logs.KindAuth , logs.LevelInfo , message , detail )
+	handlers.auditAs( c , handlers.logUser( c , user_id , security.MethodSession ) , logs.KindAuth , logs.LevelInfo , message , detail )
 	if _ , err = handlers.signIn( c , signed ); err != nil { return }
 	reply = &okReply{ Ok: true }
 	return
@@ -108,7 +112,7 @@ func ( handlers *Handlers ) startTwoFactor( c fiber.Ctx , in *apidoc.None ) ( re
 		err = refused
 		return
 	}
-	secret , start_err := models.StartTwoFactorSetup( handlers.Store , security.UserFrom( c ).ID , handlers.cfg().SecretKey )
+	secret , start_err := models.StartTwoFactorSetup( handlers.store( c ) , security.UserFrom( c ).ID )
 	if errors.Is( start_err , models.ErrTwoFactorOn ) {
 		err = refuse( fiber.StatusConflict , "two_factor_on" )
 		return
@@ -133,15 +137,15 @@ func ( handlers *Handlers ) confirmTwoFactor( c fiber.Ctx , in *codeRequest ) ( 
 		return
 	}
 	user_id := security.UserFrom( c ).ID
-	if handlers.Codes.Reserve( user_id ) == false {
+	if handlers.Codes.Reserve( security.AccountKey( c , user_id ) ) == false {
 		err = refuse( fiber.StatusTooManyRequests , "two_factor_locked" )
 		return
 	}
 	outcome := models.AttemptVoid
-	defer func() { handlers.Codes.Settle( user_id , outcome ) }()
+	defer func() { handlers.Codes.Settle( security.AccountKey( c , user_id ) , outcome ) }()
 	keep := ""
 	if actor := security.ActorFrom( c ); actor.Session != nil { keep = actor.Session.ID }
-	codes , confirm_err := models.ConfirmTwoFactorSetup( handlers.Store , user_id , in.Code , handlers.cfg().SecretKey , keep )
+	codes , confirm_err := models.ConfirmTwoFactorSetup( handlers.store( c ) , user_id , in.Code , keep )
 	switch {
 	case errors.Is( confirm_err , models.ErrTwoFactorOn ):
 		err = refuse( fiber.StatusConflict , "two_factor_on" )
@@ -172,13 +176,13 @@ func ( handlers *Handlers ) disableTwoFactor( c fiber.Ctx , in *codeRequest ) ( 
 		return
 	}
 	user_id := security.UserFrom( c ).ID
-	if handlers.Codes.Reserve( user_id ) == false {
+	if handlers.Codes.Reserve( security.AccountKey( c , user_id ) ) == false {
 		err = refuse( fiber.StatusTooManyRequests , "two_factor_locked" )
 		return
 	}
 	outcome := models.AttemptVoid
-	defer func() { handlers.Codes.Settle( user_id , outcome ) }()
-	disable_err := models.DisableTwoFactor( handlers.Store , user_id , in.Code , handlers.cfg().SecretKey )
+	defer func() { handlers.Codes.Settle( security.AccountKey( c , user_id ) , outcome ) }()
+	disable_err := models.DisableTwoFactor( handlers.store( c ) , user_id , in.Code )
 	switch {
 	case errors.Is( disable_err , models.ErrTwoFactorOff ):
 		err = refuse( fiber.StatusConflict , "two_factor_off" )

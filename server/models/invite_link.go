@@ -156,7 +156,7 @@ func IssueInviteLinkRole( store *db.Store , label string , max_uses int , ttl ti
 		link = nil
 		return
 	}
-	credential = id + "." + secret
+	credential = joinCredential( store , id , secret )
 	return
 }
 
@@ -185,7 +185,7 @@ func IssueInviteLinkAs( store *db.Store , created_by uint64 , label string , max
 // is disabled, deleted, or made a plain user, the links they made stop
 // working too.
 func LoadInviteLink( store *db.Store , credential string ) ( link *InviteLink , err error ) {
-	id , secret , ok := splitInviteCredential( credential )
+	id , secret , ok := splitInviteCredential( store , credential )
 	link = &InviteLink{}
 	creator := &User{}
 	if ok == false ||
@@ -200,7 +200,7 @@ func LoadInviteLink( store *db.Store , credential string ) ( link *InviteLink , 
 // loadInviteLinkTx is LoadInviteLink inside the caller's write transaction,
 // so the checks and whatever the link is used for land together.
 func loadInviteLinkTx( tx *db.Tx , credential string ) ( link *InviteLink , err error ) {
-	id , secret , ok := splitInviteCredential( credential )
+	id , secret , ok := splitInviteCredential( tx.Store() , credential )
 	link = &InviteLink{}
 	creator := &User{}
 	if ok == false ||
@@ -212,8 +212,8 @@ func loadInviteLinkTx( tx *db.Tx , credential string ) ( link *InviteLink , err 
 	return
 }
 
-func splitInviteCredential( credential string ) ( id string , secret string , ok bool ) {
-	id , secret , ok = splitCredential( strings.Trim( strings.TrimSpace( credential ) , "/" ) )
+func splitInviteCredential( store *db.Store , credential string ) ( id string , secret string , ok bool ) {
+	id , secret , ok = splitCredential( store , strings.Trim( strings.TrimSpace( credential ) , "/" ) )
 	return
 }
 
@@ -239,7 +239,7 @@ func JoinInviteLink( store *db.Store , credential string , display_name string ,
 		if user , tx_err = createUserTx( tx , display_name , link.JoinRole() ); tx_err != nil { return }
 		link.Accounts = append( link.Accounts , user.ID )
 		if tx_err = tx.Put( db.BucketInviteLinks , []byte( link.ID ) , link ); tx_err != nil { return }
-		session_id , new_credential , session := newSession( user.ID , session_ttl )
+		session_id , new_credential , session := newSession( store , user.ID , session_ttl )
 		if tx_err = tx.Put( db.BucketSessions , []byte( session_id ) , session ); tx_err != nil { return }
 		session_credential = new_credential
 		return

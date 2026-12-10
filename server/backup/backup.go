@@ -1,14 +1,23 @@
 // Package backup makes one file that holds a whole deployment's data, while
 // the server runs, and puts one back.
 //
-// A backup is a .tar.gz holding:
+// A backup is a .tar.gz holding (format 2, spec INST-36):
 //
-//	manifest.json   when it was made, and which key reads it
-//	app.db          a consistent copy, taken in one bolt read transaction
-//	config.yaml     this deployment's settings
-//	storage/        application files
-//	dav/            the WebDAV files, every library's, only with IncludeDAV
-//	secret.key      only with -include-key
+//	manifest.json                 when it was made, which key reads it, and the instance ids
+//	control.db                    the owner and the instance registry
+//	instances/<iid>/app.db        each instance's database, a consistent copy
+//	instances/<iid>/storage/      each instance's files
+//	instances/<iid>/dav/          each instance's WebDAV files, only with IncludeDAV
+//	config.yaml                   this deployment's settings
+//	secret.key                    only with -include-key
+//
+// Each database is copied in one bolt read transaction of its own, so each is
+// consistent; two instances are not copied at the same instant, which nothing
+// needs, since no record refers across them.
+//
+// A format 1 backup, from before instances, holds app.db and storage/ at the
+// top. Restoring one puts them back where a server from before instances kept
+// them, and the next start moves them into an instance (INST-40).
 //
 // The activity log is left out: it can be far larger than everything else,
 // and losing it loses history rather than data.
@@ -44,6 +53,7 @@ import (
 	config "zoterowebdav/server/config"
 	db "zoterowebdav/server/db"
 	encryption "zoterowebdav/server/encryption"
+	instances "zoterowebdav/server/instances"
 	models "zoterowebdav/server/models"
 	disk "zoterowebdav/server/disk"
 )
@@ -51,10 +61,12 @@ import (
 const (
 	// formatVersion goes up when an older restore could no longer read a
 	// backup correctly.
-	formatVersion = 1
+	formatVersion = 2
 
 	manifestName = "manifest.json"
 	databaseName = "app.db"
+	controlName  = "control.db"
+	instancesDir = "instances"
 	configName   = "config.yaml"
 	keyName      = "secret.key"
 	storageName  = "storage"
@@ -100,6 +112,8 @@ type Manifest struct {
 	// WebDAV files back too. DAVBytes is their size when the backup began.
 	IncludesDAV bool  `json:"includes_dav,omitempty"`
 	DAVBytes    int64 `json:"dav_bytes,omitempty"`
+	// Instances is every instance id in the backup (format 2).
+	Instances []string `json:"instances,omitempty"`
 }
 
 // Options says what Create makes. Out is a file to write or an existing
@@ -123,7 +137,7 @@ type Result struct {
 // Create writes a backup. Nothing appears at the final path until the whole
 // file is written and on disk, so a backup that fails half way leaves nothing
 // that looks like a backup.
-func Create( store *db.Store , cfg *config.Config , options Options ) ( result Result , err error ) {
+func Create( manager *instances.Manager , cfg *config.Config , options Options ) ( result Result , err error ) {
 	created := now().UTC()
 	target , err := targetPath( cfg , options , created )
 	if err != nil { return }
@@ -134,19 +148,34 @@ func Create( store *db.Store , cfg *config.Config , options Options ) ( result R
 		return
 	}
 
-	snapshot , err := tempFile( directory , ".snapshot-*" )
+	snapshot , err := os.MkdirTemp( directory , ".snapshot-*" )
 	if err != nil { return }
-	defer os.Remove( snapshot )
-	if err = store.Snapshot( snapshot ); err != nil {
-		err = fmt.Errorf( "could not copy the database: %w" , err )
+	defer os.RemoveAll( snapshot )
+	if err = manager.Control().Snapshot( filepath.Join( snapshot , controlName ) ); err != nil {
+		err = fmt.Errorf( "could not copy control.db: %w" , err )
 		return
+	}
+	ids := []string{}
+	for _ , instance := range manager.List() {
+		if instance.Status == instances.StatusPurged { continue }
+		target := filepath.Join( snapshot , instance.IID , databaseName )
+		if err = os.MkdirAll( filepath.Dir( target ) , 0o700 ); err != nil { return }
+		if err = manager.Snapshot( instance.IID , target ); err != nil {
+			err = fmt.Errorf( "could not copy instance %s: %w" , instance.IID , err )
+			return
+		}
+		ids = append( ids , instance.IID )
 	}
 
 	dav_bytes := int64( 0 )
 	if options.IncludeDAV {
-		if dav_bytes , err = folderSize( cfg.WebDAV.Dir ); err != nil {
-			err = fmt.Errorf( "could not measure the WebDAV files: %w" , err )
-			return
+		for _ , iid := range ids {
+			size , size_err := folderSize( filepath.Join( instances.Dir( cfg.AppDir , iid ) , config.WebDAVDirName ) )
+			if size_err != nil {
+				err = fmt.Errorf( "could not measure the WebDAV files of instance %s: %w" , iid , size_err )
+				return
+			}
+			dav_bytes += size
 		}
 		// gzip barely shrinks PDFs and zips, so the backup needs about as
 		// much room as the files, and a full disk breaks WebDAV uploads too.
@@ -159,7 +188,7 @@ func Create( store *db.Store , cfg *config.Config , options Options ) ( result R
 		}
 	}
 
-	version , err := store.SchemaVersion()
+	version , err := manager.Control().SchemaVersion()
 	if err != nil { return }
 	manifest := Manifest{
 		Format:         formatVersion,
@@ -171,6 +200,7 @@ func Create( store *db.Store , cfg *config.Config , options Options ) ( result R
 		ContainsKey:    options.IncludeKey,
 		IncludesDAV:    options.IncludeDAV,
 		DAVBytes:       dav_bytes,
+		Instances:      ids,
 	}
 
 	partial , err := tempFile( directory , ".backup-*" )
@@ -221,17 +251,21 @@ func writeArchive( destination string , snapshot string , cfg *config.Config , m
 	encoded , err := json.MarshalIndent( manifest , "" , "  " )
 	if err != nil { return }
 	if err = addBytes( archive , manifestName , encoded ); err != nil { return }
-	if err = addFile( archive , databaseName , snapshot ); err != nil { return }
+	if err = addFile( archive , controlName , filepath.Join( snapshot , controlName ) ); err != nil { return }
+	for _ , iid := range manifest.Instances {
+		member := path.Join( instancesDir , iid )
+		if err = addFile( archive , path.Join( member , databaseName ) , filepath.Join( snapshot , iid , databaseName ) ); err != nil { return }
+		if err = addStorage( archive , filepath.Join( instances.Dir( cfg.AppDir , iid ) , config.StorageDirName ) , path.Join( member , storageName ) ); err != nil { return }
+		if manifest.IncludesDAV {
+			if err = addTree( archive , filepath.Join( instances.Dir( cfg.AppDir , iid ) , config.WebDAVDirName ) , path.Join( member , davName ) , skipReserved ); err != nil { return }
+		}
+	}
 
 	settings , err := os.ReadFile( cfg.ConfigFile )
 	if err != nil { return }
 	if err = addBytes( archive , configName , settings ); err != nil { return }
 	if manifest.ContainsKey {
 		if err = addBytes( archive , keyName , []byte( cfg.SecretKey + "\n" ) ); err != nil { return }
-	}
-	if err = addTree( archive , cfg.StorageDir , storageName , nil ); err != nil { return }
-	if manifest.IncludesDAV {
-		if err = addTree( archive , cfg.WebDAV.Dir , davName , skipReserved ); err != nil { return }
 	}
 
 	if err = archive.Close(); err != nil { return }
@@ -263,6 +297,12 @@ func addFile( archive *tar.Writer , name string , source string ) ( err error ) 
 	if err != nil {
 		err = fmt.Errorf( "%s changed while it was being read: %w" , source , err )
 	}
+	return
+}
+
+// addStorage walks one instance's files into the archive under prefix.
+func addStorage( archive *tar.Writer , root string , prefix string ) ( err error ) {
+	err = addTree( archive , root , prefix , nil )
 	return
 }
 
@@ -336,10 +376,10 @@ func folderSize( root string ) ( total int64 , err error ) {
 
 // RunScheduled is the hourly job's part: make a backup if one is on and due,
 // then drop the oldest beyond backups.keep. made is nil when nothing was due.
-func RunScheduled( store *db.Store , cfg *config.Config ) ( made *Result , removed int , err error ) {
+func RunScheduled( manager *instances.Manager , cfg *config.Config ) ( made *Result , removed int , err error ) {
 	if cfg.Backups.Enabled == false { return }
 	if due( cfg.Backups , now() ) == false { return }
-	result , err := Create( store , cfg , Options{ Auto: true , IncludeDAV: cfg.Backups.IncludeDAV } )
+	result , err := Create( manager , cfg , Options{ Auto: true , IncludeDAV: cfg.Backups.IncludeDAV } )
 	if err != nil { return }
 	made = &result
 	removed , err = Prune( cfg.Backups )
@@ -393,7 +433,7 @@ func Prune( settings config.BackupsConfig ) ( removed int , err error ) {
 		name := entry.Name()
 		if strings.HasPrefix( name , ".backup-" ) == false && strings.HasPrefix( name , ".snapshot-" ) == false { continue }
 		if info , info_err := entry.Info(); info_err == nil && now().Sub( info.ModTime() ) > staleAfter {
-			os.Remove( filepath.Join( settings.Dir , name ) )
+			os.RemoveAll( filepath.Join( settings.Dir , name ) )
 		}
 	}
 	return
@@ -417,9 +457,12 @@ type RestoreResult struct {
 	SavedDatabase string
 	SavedStorage  string
 	SavedConfig   string
-	// SavedDAV is where the WebDAV files the backup replaced went; empty
-	// when the backup had none, and the current ones were left in place.
+	// SavedDAV is where the WebDAV files a format 1 backup replaced went;
+	// empty when the backup had none, or was format 2 (the files it
+	// replaced stay in SavedInstances).
 	SavedDAV string
+	// SavedInstances is where the instances folder that was there went.
+	SavedInstances string
 }
 
 // Restore replaces the database and storage with a backup's. It needs the
@@ -451,6 +494,28 @@ func Restore( cfg *config.Config , options RestoreOptions ) ( result RestoreResu
 	source_key , err := findKey( manifest , staging , cfg , options.KeyFile )
 	if err != nil { return }
 
+	if manifest.Format >= 2 {
+		err = rekeyInstances( cfg , manifest , staging , source_key , &result )
+	} else {
+		err = rekeyLegacy( cfg , staging , source_key , &result )
+	}
+	if err != nil { return }
+
+	// Again, because unpacking a big backup takes long enough for a server
+	// to have been started in the meantime.
+	if err = ensureStopped( cfg ); err != nil { return }
+	stamp := now().UTC().Format( stampLayout )
+	if manifest.Format >= 2 {
+		err = swapInInstances( cfg , staging , stamp , &result )
+	} else {
+		err = swapIn( cfg , staging , stamp , &result )
+	}
+	if err == nil { keepConfig( cfg , staging , stamp , &result ) }
+	return
+}
+
+// rekeyLegacy brings a format 1 backup's app.db onto the key in use.
+func rekeyLegacy( cfg *config.Config , staging string , source_key string , result *RestoreResult ) ( err error ) {
 	staged_database := filepath.Join( staging , databaseName )
 	// A backup from before records were bound to their place goes through
 	// Rekey too, even on the same key: that is what brings it up to date.
@@ -464,25 +529,62 @@ func Restore( cfg *config.Config , options RestoreOptions ) ( result RestoreResu
 	}
 	if err = db.CheckFile( staged_database , cfg.SecretKey , cfg.EncryptAtRest ); err != nil {
 		err = fmt.Errorf( "this backup does not read back, nothing was changed: %w" , err )
-		return
 	}
+	return
+}
 
-	// Again, because unpacking a big backup takes long enough for a server
-	// to have been started in the meantime.
-	if err = ensureStopped( cfg ); err != nil { return }
-	err = swapIn( cfg , staging , now().UTC().Format( stampLayout ) , &result )
+// rekeyInstances brings a format 2 backup's control.db and every instance
+// database onto the key in use. Each instance is sealed under its own root
+// (instances.Root), which comes from the key, so each moves from the old root
+// to the new one.
+func rekeyInstances( cfg *config.Config , manifest Manifest , staging string , source_key string , result *RestoreResult ) ( err error ) {
+	type database struct {
+		path     string
+		old_root string
+		new_root string
+	}
+	databases := []database{ { filepath.Join( staging , controlName ) , source_key , cfg.SecretKey } }
+	for _ , iid := range manifest.Instances {
+		if instances.ValidIID( iid ) == false {
+			err = fmt.Errorf( "this backup names an instance %q that cannot be one" , iid )
+			return
+		}
+		databases = append( databases , database{
+			filepath.Join( staging , instancesDir , iid , databaseName ),
+			instances.Root( source_key , iid ),
+			instances.Root( cfg.SecretKey , iid ),
+		} )
+	}
+	for _ , each := range databases {
+		if each.old_root != each.new_root {
+			if err = db.Rekey( each.path , each.old_root , each.new_root , cfg.EncryptAtRest , models.RekeyRecord( each.old_root , each.new_root ) ); err != nil {
+				err = fmt.Errorf( "could not move %s onto the current key: %w" , filepath.Base( filepath.Dir( each.path ) ) , err )
+				return
+			}
+			result.Rekeyed = true
+		}
+		if err = db.CheckFile( each.path , each.new_root , cfg.EncryptAtRest ); err != nil {
+			err = fmt.Errorf( "this backup does not read back, nothing was changed: %w" , err )
+			return
+		}
+	}
 	return
 }
 
 // ensureStopped answers by trying bolt's own lock, which works whether or not
 // the server has its control socket on.
 func ensureStopped( cfg *config.Config ) ( err error ) {
-	release , err := db.Exclusive( cfg.DatabasePath )
-	if errors.Is( err , db.ErrInUse ) {
-		err = ErrServerRunning
-		return
-	}
-	if err == nil {
+	for _ , held := range []string{ instances.ControlPath( cfg.AppDir ) , cfg.DatabasePath } {
+		if _ , stat_err := os.Stat( held ); stat_err != nil { continue }
+		release , lock_err := db.Exclusive( held )
+		if errors.Is( lock_err , db.ErrInUse ) {
+			err = ErrServerRunning
+			return
+		}
+		if lock_err != nil {
+			err = lock_err
+			return
+		}
 		release()
 	}
 	return
@@ -516,7 +618,132 @@ func swapIn( cfg *config.Config , staging string , stamp string , result *Restor
 		err = os.MkdirAll( cfg.StorageDir , 0o700 )
 	}
 	if err != nil { return }
+	// What a later server made -- control.db and the instances -- steps
+	// aside, so the next start moves this app.db into an instance of its own.
+	if err = setAside( cfg , stamp , result ); err != nil { return }
+	err = swapInLegacyDAV( cfg , staging , stamp , result )
+	return
+}
 
+// swapInLegacyDAV puts a format 1 backup's WebDAV files where a server from
+// before instances kept them, <app dir>/dav, for the next start to move into
+// the instance with app.db (instances.MoveLegacy). A backup without them
+// leaves the current files alone: with one instance set aside, its dav/ and
+// dav-trash/ go back to <app dir> for the same move. They still read, because
+// the WebDAV master key lives in the database and a move only reseals it.
+func swapInLegacyDAV( cfg *config.Config , staging string , stamp string , result *RestoreResult ) ( err error ) {
+	legacy_dav := filepath.Join( cfg.AppDir , config.WebDAVDirName )
+	if result.Manifest.IncludesDAV {
+		if _ , stat_err := os.Stat( legacy_dav ); stat_err == nil {
+			kept := legacy_dav + ".before-restore-" + stamp
+			if err = os.Rename( legacy_dav , kept ); err != nil { return }
+			result.SavedDAV = kept
+		}
+		staged_dav := filepath.Join( staging , davName )
+		if _ , stat_err := os.Stat( staged_dav ); stat_err == nil {
+			err = os.Rename( staged_dav , legacy_dav )
+		} else {
+			err = os.MkdirAll( legacy_dav , 0o700 )
+		}
+		if err != nil { return }
+	}
+	if result.SavedInstances == "" { return }
+	entries , _ := os.ReadDir( result.SavedInstances )
+	only := ""
+	for _ , entry := range entries {
+		if entry.IsDir() == false || instances.ValidIID( entry.Name() ) == false { continue }
+		if only != "" { return }
+		only = entry.Name()
+	}
+	if only == "" { return }
+	names := []string{ config.WebDAVTrashDirName }
+	if result.Manifest.IncludesDAV == false { names = append( names , config.WebDAVDirName ) }
+	for _ , name := range names {
+		from , to := filepath.Join( result.SavedInstances , only , name ) , filepath.Join( cfg.AppDir , name )
+		if _ , stat_err := os.Stat( to ); stat_err == nil { continue }
+		os.Rename( from , to )
+	}
+	return
+}
+
+// swapInInstances puts a format 2 backup's control.db and instances folder in
+// place, keeping what was there beside them.
+func swapInInstances( cfg *config.Config , staging string , stamp string , result *RestoreResult ) ( err error ) {
+	if err = setAside( cfg , stamp , result ); err != nil { return }
+	if err = os.Rename( filepath.Join( staging , controlName ) , instances.ControlPath( cfg.AppDir ) ); err != nil { return }
+	staged := filepath.Join( staging , instancesDir )
+	if _ , stat_err := os.Stat( staged ); stat_err == nil {
+		err = os.Rename( staged , filepath.Join( cfg.AppDir , instances.DirName ) )
+	}
+	if err != nil { return }
+	carryLogs( cfg , result.SavedInstances )
+	carryDAV( cfg , result.SavedInstances , result.Manifest.IncludesDAV )
+	return
+}
+
+// carryDAV moves each instance's WebDAV files from the folder set aside into
+// the instance put back, as carryLogs does its log. dav-trash/ always comes
+// along: a backup never holds it. dav/ comes along only when the backup has
+// no WebDAV files of its own, so a backup without them leaves the current
+// files alone. They still read, because the WebDAV master key lives in the
+// instance's database and a restore only reseals it.
+func carryDAV( cfg *config.Config , saved string , backup_has_dav bool ) {
+	if saved == "" { return }
+	names := []string{ config.WebDAVTrashDirName }
+	if backup_has_dav == false { names = append( names , config.WebDAVDirName ) }
+	entries , _ := os.ReadDir( saved )
+	for _ , entry := range entries {
+		iid := entry.Name()
+		if entry.IsDir() == false || instances.ValidIID( iid ) == false { continue }
+		home := instances.Dir( cfg.AppDir , iid )
+		if _ , stat_err := os.Stat( home ); stat_err != nil { continue }
+		for _ , name := range names {
+			from , to := filepath.Join( saved , iid , name ) , filepath.Join( home , name )
+			if _ , stat_err := os.Stat( to ); stat_err == nil { continue }
+			os.Rename( from , to )
+		}
+	}
+}
+
+// carryLogs moves each instance's activity log from the folder set aside
+// into the instance put back, as the control log stays where it is: a backup
+// holds no logs, and what happened before the restore is still what happened.
+// An instance the backup does not have keeps its log in the folder set aside.
+func carryLogs( cfg *config.Config , saved string ) {
+	if saved == "" { return }
+	entries , _ := os.ReadDir( saved )
+	for _ , entry := range entries {
+		iid := entry.Name()
+		if entry.IsDir() == false || instances.ValidIID( iid ) == false { continue }
+		home := instances.Dir( cfg.AppDir , iid )
+		if _ , stat_err := os.Stat( home ); stat_err != nil { continue }
+		from := filepath.Join( saved , iid , config.LogsDirName )
+		to := filepath.Join( home , config.LogsDirName )
+		if _ , stat_err := os.Stat( to ); stat_err == nil { continue }
+		os.Rename( from , to )
+	}
+}
+
+// setAside moves control.db and the instances folder out of the way under a
+// name nothing opens.
+func setAside( cfg *config.Config , stamp string , result *RestoreResult ) ( err error ) {
+	control_path := instances.ControlPath( cfg.AppDir )
+	if _ , stat_err := os.Stat( control_path ); stat_err == nil {
+		saved := control_path + ".before-restore-" + stamp
+		if err = os.Rename( control_path , saved ); err != nil { return }
+		result.SavedDatabase = saved
+	}
+	folder := filepath.Join( cfg.AppDir , instances.DirName )
+	if _ , stat_err := os.Stat( folder ); stat_err == nil {
+		saved := folder + ".before-restore-" + stamp
+		if err = os.Rename( folder , saved ); err != nil { return }
+		result.SavedInstances = saved
+	}
+	return
+}
+
+// keepConfig leaves the backup's config.yaml beside the deployment's own.
+func keepConfig( cfg *config.Config , staging string , stamp string , result *RestoreResult ) {
 	staged_config := filepath.Join( staging , configName )
 	if _ , stat_err := os.Stat( staged_config ); stat_err == nil {
 		kept := filepath.Join( cfg.AppDir , configName + ".from-backup-" + stamp )
@@ -524,24 +751,6 @@ func swapIn( cfg *config.Config , staging string , stamp string , result *Restor
 			result.SavedConfig = kept
 		}
 	}
-
-	// The WebDAV files are replaced only by a backup that has them. One
-	// without leaves the current files alone: they still read, because the
-	// WebDAV master key lives in the database and rotation only reseals it.
-	staged_dav := filepath.Join( staging , davName )
-	if result.Manifest.IncludesDAV {
-		if _ , stat_err := os.Stat( cfg.WebDAV.Dir ); stat_err == nil {
-			kept := cfg.WebDAV.Dir + ".before-restore-" + stamp
-			if err = os.Rename( cfg.WebDAV.Dir , kept ); err != nil { return }
-			result.SavedDAV = kept
-		}
-		if _ , stat_err := os.Stat( staged_dav ); stat_err == nil {
-			err = os.Rename( staged_dav , cfg.WebDAV.Dir )
-		} else {
-			err = os.MkdirAll( cfg.WebDAV.Dir , 0o700 )
-		}
-	}
-	return
 }
 
 // memberPath checks one archive entry's name. A backup can come from anywhere
@@ -553,13 +762,27 @@ func memberPath( name string ) ( result string , ok bool ) {
 		return
 	}
 	switch trimmed {
-	case manifestName , databaseName , configName , keyName , storageName , davName:
+	case manifestName , databaseName , configName , keyName , storageName , davName , controlName , instancesDir:
 		result , ok = trimmed , true
 		return
 	}
 	if strings.HasPrefix( trimmed , storageName + "/" ) || strings.HasPrefix( trimmed , davName + "/" ) {
 		result , ok = trimmed , true
+		return
 	}
+	// instances/<iid>, instances/<iid>/app.db, instances/<iid>/storage/...,
+	// instances/<iid>/dav/...
+	parts := strings.SplitN( trimmed , "/" , 4 )
+	if parts[ 0 ] != instancesDir || len( parts ) < 2 || instances.ValidIID( parts[ 1 ] ) == false { return }
+	switch {
+	case len( parts ) == 2:
+		ok = true
+	case len( parts ) == 3:
+		ok = parts[ 2 ] == databaseName || parts[ 2 ] == storageName || parts[ 2 ] == davName
+	default:
+		ok = parts[ 2 ] == storageName || parts[ 2 ] == davName
+	}
+	if ok { result = trimmed }
 	return
 }
 
@@ -628,8 +851,21 @@ func readManifest( staging string ) ( manifest Manifest , err error ) {
 		err = fmt.Errorf( "this backup is at schema version %d and this build only knows %d -- it came from a newer version of this app; upgrade first" , manifest.SchemaVersion , db.LatestSchemaVersion() )
 		return
 	}
-	if _ , stat_err := os.Stat( filepath.Join( staging , databaseName ) ); stat_err != nil {
-		err = errors.New( "this backup has no app.db in it" )
+	needed := databaseName
+	if manifest.Format >= 2 { needed = controlName }
+	if _ , stat_err := os.Stat( filepath.Join( staging , needed ) ); stat_err != nil {
+		err = fmt.Errorf( "this backup has no %s in it" , needed )
+		return
+	}
+	for _ , iid := range manifest.Instances {
+		if instances.ValidIID( iid ) == false {
+			err = fmt.Errorf( "this backup names an instance %q that cannot be one" , iid )
+			return
+		}
+		if _ , stat_err := os.Stat( filepath.Join( staging , instancesDir , iid , databaseName ) ); stat_err != nil {
+			err = fmt.Errorf( "this backup lists instance %s but does not hold its database" , iid )
+			return
+		}
 	}
 	return
 }
