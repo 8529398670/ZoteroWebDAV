@@ -73,7 +73,7 @@ func ( handlers *Handlers ) connectPortal( c fiber.Ctx , in *portalConnectReques
 	// A key in control lists and creates instances (spec INST-33), so making
 	// one waits for the owner's two-factor, as a second instance does (INST-23).
 	if security.InControl( c ) && handlers.cfg().Instances.OwnerTwoFactorRequired && security.UserFrom( c ).TwoFactorOn() == false {
-		err = refuse( fiber.StatusForbidden , "turn two-factor sign-in on for your account before connecting ProjectPortal to the whole server" ).coded( apidoc.CodeTwoFactorNeeded )
+		err = refuse( fiber.StatusForbidden , "turn two-factor sign-in on for your account before connecting ProjectPortal to the whole server" + handlers.twoFactorOffHint() ).coded( apidoc.CodeTwoFactorNeeded )
 		return
 	}
 	if err = handlers.accountRoom( c ); err != nil { return }
@@ -198,4 +198,11 @@ func ( handlers *Handlers ) portalOwnerLoginLink( c fiber.Ctx , in *apidoc.None 
 	handlers.audit( c , logs.KindAuth , "owner login link made for the portal" , fiber.Map{ "service_id": actor.User.ID , "expires_at": info.ExpiresAt } )
 	reply = &ownerLoginLinkReply{ loginLinkReply: newLoginLinkReply( credential , info ) , UserID: owner_id }
 	return
+}
+
+// twoFactorOffHint finishes a two_factor_needed refusal when the server has
+// two-factor switched off, since the owner cannot turn it on until it is.
+func ( handlers *Handlers ) twoFactorOffHint() string {
+	if handlers.cfg().TwoFactorEnabled { return "" }
+	return "; two-factor sign-in is off on this server, so switch two_factor on in Settings first"
 }

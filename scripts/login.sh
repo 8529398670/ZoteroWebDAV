@@ -116,7 +116,7 @@ if [ "$MODE" = "docker" ]; then
     /*) DATA_DIR="$docker_data_dir" ;;
     *)  DATA_DIR="$( pwd )/${docker_data_dir#./}" ;;
   esac
-  echo "  database ${DATA_DIR}/app.db on the host (docker.data_dir)"
+  echo "  databases ${DATA_DIR}/control.db and ${DATA_DIR}/instances/ on the host (docker.data_dir)"
   echo ""
   if ! docker exec "$docker_container" /app/server manage reissue-login -user-id "$USER_ID" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"}; then
     echo "" >&2

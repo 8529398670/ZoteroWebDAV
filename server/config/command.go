@@ -325,7 +325,7 @@ func commandShell( arguments []string ) ( err error ) {
 			{ "project_dir" , paths.ProjectDir },
 			{ "app_dir" , paths.AppDir },
 			{ "database" , paths.DatabasePath },
-			{ "database_exists" , strconv.FormatBool( isFile( paths.DatabasePath ) ) },
+			{ "database_exists" , strconv.FormatBool( databaseExists( paths ) ) },
 			{ "static_dir" , paths.StaticDir },
 			{ "static_on_disk" , strconv.FormatBool( isDir( paths.StaticDir ) ) },
 			{ "language_file" , paths.LanguageFile },
@@ -401,6 +401,13 @@ func commandShell( arguments []string ) ( err error ) {
 // unusual.
 func shellQuote( value string ) ( result string ) {
 	result = "'" + strings.ReplaceAll( value , "'" , `'\''` ) + "'"
+	return
+}
+
+// databaseExists is what scripts/run.sh reads as "there is data a new key
+// could not read".
+func databaseExists( paths Paths ) ( result bool ) {
+	_ , result = hasData( paths.AppDir , paths.DatabasePath )
 	return
 }
 

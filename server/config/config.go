@@ -58,6 +58,11 @@ const (
 	ConfigDirName     = "config"
 	ConfigFileName    = "config.yaml"
 	DatabaseFileName  = "app.db"
+	// ControlFileName and InstancesDirName are the layout since instances:
+	// control.db, and instances/<iid>/app.db beneath it. DatabaseFileName is
+	// the single top-level file from before.
+	ControlFileName   = "control.db"
+	InstancesDirName  = "instances"
 	ControlSocketName = "control.sock"
 	StorageDirName    = "storage"
 	// FilesDirName is inside storage, so backups carry finished files.
@@ -627,6 +632,26 @@ func Locate() ( path string , exists bool ) {
 		path = absolute
 	}
 	exists = isFile( path )
+	return
+}
+
+// hasData reports whether app_dir holds data that a new secret key could not
+// read: the legacy top-level database, control.db, or any entry under
+// instances/. found names what it saw, for the error message.
+func hasData( app_dir string , database_path string ) ( found string , result bool ) {
+	control := filepath.Join( app_dir , ControlFileName )
+	instances := filepath.Join( app_dir , InstancesDirName )
+	switch {
+	case isFile( database_path ):
+		found = database_path
+	case isFile( control ):
+		found = control
+	default:
+		if entries , err := os.ReadDir( instances ); err == nil && len( entries ) > 0 {
+			found = instances
+		}
+	}
+	result = found != ""
 	return
 }
 
