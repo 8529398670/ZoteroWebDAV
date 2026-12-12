@@ -52,12 +52,17 @@ type revokeViewLinkReply struct {
 
 type viewRequest struct {
 	Credential string `json:"credential"`
+	// Auto is the page opening the link by itself, with no button pressed.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // ShowViewPage answers a visit to a view link with the ordinary app page,
 // which sees the /view/ path and asks the person to confirm, as for a login
 // link (ShowLoginPage): a link preview or a mail scanner opening it spends
 // nothing, and someone signed in is told that looking will sign them out.
+// A link made with auto_open skips the question: the page's script opens it
+// (POST /api/view with auto), unless someone is signed in to their own
+// account here. The GET itself still spends nothing.
 func ( handlers *Handlers ) ShowViewPage( c fiber.Ctx ) ( err error ) {
 	c.Set( fiber.HeaderReferrerPolicy , "no-referrer" )
 	err = handlers.Static.ServeIndex( c )
@@ -71,16 +76,22 @@ func ( handlers *Handlers ) ShowViewPage( c fiber.Ctx ) ( err error ) {
 // @route("POST /api/view", summary="Open a view link",
 //     tag="Sign-in", access=PUBLIC, use=[sameOrigin( loginElsewhere )],
 //     description="Opens the account a view link shows, read-only, in this browser. Any session the "
-//         "browser held ends first. A view never asks for a two-factor code: it can change nothing.",
+//         "browser held ends first. A view never asks for a two-factor code: it can change nothing. "
+//         "With auto, a link made without auto_open answers 409 and spends nothing.",
+//     errors=(409,),
 // )
 func ( handlers *Handlers ) redeemViewLink( c fiber.Ctx , in *viewRequest ) ( reply *okReply , err error ) {
 	credential := strings.Trim( strings.TrimSpace( in.Credential ) , "/" )
 	var signed *models.SignIn
 	redeem_err := models.ErrViewLinkInvalid
 	if store , bind_err := handlers.Guard.Bind( c , credential ); bind_err == nil {
-		signed , redeem_err = models.RedeemViewLink( store , credential , handlers.cfg().SessionTTL )
+		signed , redeem_err = models.RedeemViewLink( store , credential , handlers.cfg().SessionTTL , in.Auto )
 	}
 	if redeem_err != nil {
+		if errors.Is( redeem_err , models.ErrViewLinkNeedsConfirm ) {
+			err = refuse( fiber.StatusConflict , redeem_err.Error() )
+			return
+		}
 		if errors.Is( redeem_err , models.ErrViewLinkInvalid ) {
 			handlers.auditAs( c , logs.Anonymous() , logs.KindAuth , logs.LevelWarn , "view link refused" , nil )
 			err = refuse( fiber.StatusBadRequest , "invalid view link" )
@@ -178,7 +189,7 @@ func ( handlers *Handlers ) revokeUserViewLink( c fiber.Ctx , in *adminViewLinkI
 func ( handlers *Handlers ) issueViewLink( c fiber.Ctx , user_id uint64 , request models.ViewLinkRequest ) ( reply *viewLinkReply , err error ) {
 	credential , info , issue_err := models.IssueViewLink( handlers.store( c ) , user_id , security.UserFrom( c ).ID , request )
 	switch {
-	case errors.Is( issue_err , models.ErrBadViewLink ):
+	case errors.Is( issue_err , models.ErrBadViewLink ) || errors.Is( issue_err , models.ErrViewLinkAutoOpen ):
 		err = refuse( fiber.StatusBadRequest , issue_err.Error() )
 		return
 	case issue_err != nil:
@@ -187,7 +198,7 @@ func ( handlers *Handlers ) issueViewLink( c fiber.Ctx , user_id uint64 , reques
 	}
 	var expires any
 	if info.ExpiresAt != nil { expires = info.ExpiresAt.Format( time.RFC3339 ) }
-	handlers.audit( c , logs.KindAuth , "view link created" , fiber.Map{ "user_id": user_id , "link_id": info.ID , "label": info.Label , "max_uses": info.MaxUses , "expires_at": expires } )
+	handlers.audit( c , logs.KindAuth , "view link created" , fiber.Map{ "user_id": user_id , "link_id": info.ID , "label": info.Label , "max_uses": info.MaxUses , "expires_at": expires , "show_banner": info.ShowBanner , "auto_open": info.AutoOpen } )
 	reply = &viewLinkReply{ ViewPath: "/view/" + credential , Link: info }
 	return
 }

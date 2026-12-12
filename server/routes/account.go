@@ -15,9 +15,12 @@ import (
 // meReply is GetMe's answer: who is asking, and what the page needs to know
 // before it draws anything.
 // meViewing is the view link a session came through.
+// Label is sent only when the link shows its banner: the label is the
+// link maker's note, not the visitor's.
 type meViewing struct {
-	LinkID string `json:"link_id"`
-	Label  string `json:"label"`
+	LinkID     string `json:"link_id"`
+	Label      string `json:"label"`
+	ShowBanner bool   `json:"show_banner"`
 }
 
 type meReply struct {
@@ -161,7 +164,10 @@ func ( handlers *Handlers ) getMe( c fiber.Ctx , in *apidoc.None ) ( reply *meRe
 	if actor.Viewing() {
 		reply.LoginLink = nil
 		reply.Viewing = &meViewing{ LinkID: actor.Session.ViewLinkID }
-		if link , link_err := models.GetViewLink( handlers.store( c ) , actor.Session.ViewLinkID ); link_err == nil { reply.Viewing.Label = link.Label }
+		if link , link_err := models.GetViewLink( handlers.store( c ) , actor.Session.ViewLinkID ); link_err == nil && link.ShowBanner {
+			reply.Viewing.ShowBanner = true
+			reply.Viewing.Label = link.Label
+		}
 	}
 	// The instance's name is the owner's label for it: only the owner sees
 	// it (spec INST-31).

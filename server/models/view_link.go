@@ -27,6 +27,12 @@ import (
 // with a label, so one can be revoked without the others. The secret is
 // random, so it is stored as a sha256 (AUTH-3): redeeming costs one lookup,
 // not a bcrypt.
+//
+// Two choices per link (AUTH-77, AUTH-78): ShowBanner, whether the page says
+// it is a view (off by default: the view is read-only either way), and
+// AutoOpen, whether the page opens the view without the visitor pressing a
+// button. AutoOpen needs unlimited uses: the button exists so a link preview
+// cannot spend a visit, and a link with no limit has none to spend.
 
 const (
 	ViewLinkLabelMax = 80
@@ -43,6 +49,11 @@ var (
 	ErrViewLinkInvalid  = errors.New( "invalid view link" )
 	ErrBadViewLink      = errors.New( "label must be at most 80 characters, max_uses 0 (unlimited) or 1-1000, expires_in_minutes 0 (never) or 1-525600" )
 	ErrViewLinkNotFound = errors.New( "view link not found" )
+	// ErrViewLinkAutoOpen refuses auto_open on a link with a use limit.
+	ErrViewLinkAutoOpen = errors.New( "auto_open needs unlimited uses: max_uses 0" )
+	// ErrViewLinkNeedsConfirm answers an automatic open of a link that does
+	// not allow one. Nothing is spent; the page asks the visitor instead.
+	ErrViewLinkNeedsConfirm = errors.New( "this view link opens only when the visitor confirms" )
 )
 
 // ViewLink is one link. ID is the record's key and the credential's id part.
@@ -53,6 +64,8 @@ type ViewLink struct {
 	SecretHash string     `json:"secret_hash"`
 	MaxUses    int        `json:"max_uses"`
 	Uses       int        `json:"uses"`
+	ShowBanner bool       `json:"show_banner,omitempty"`
+	AutoOpen   bool       `json:"auto_open,omitempty"`
 	CreatedBy  uint64     `json:"created_by"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
@@ -66,6 +79,8 @@ type ViewLinkRequest struct {
 	Label            string `json:"label,omitempty" jsonschema:"maxLength=80" jsonschema_description:"What the link is for, shown in the list of links. At most 80 characters." error:"label must be at most 80 characters, max_uses 0 (unlimited) or 1-1000, expires_in_minutes 0 (never) or 1-525600"`
 	MaxUses          *int   `json:"max_uses,omitempty" jsonschema:"minimum=0,maximum=1000" jsonschema_description:"Visits the link allows: 1-1000, or 0 (the default) for unlimited." error:"label must be at most 80 characters, max_uses 0 (unlimited) or 1-1000, expires_in_minutes 0 (never) or 1-525600"`
 	ExpiresInMinutes *int   `json:"expires_in_minutes,omitempty" jsonschema:"minimum=0,maximum=525600" jsonschema_description:"0 never expires. Default 10080 (7 days)." error:"label must be at most 80 characters, max_uses 0 (unlimited) or 1-1000, expires_in_minutes 0 (never) or 1-525600"`
+	ShowBanner       bool   `json:"show_banner,omitempty" jsonschema_description:"Show the visitor a banner saying whose account this is, read-only, with a Stop viewing button. Default false: the view is read-only either way, with nothing saying so."`
+	AutoOpen         bool   `json:"auto_open,omitempty" jsonschema_description:"Open the view as soon as the link is visited, without the visitor pressing Open view. Needs max_uses 0 (unlimited). Default false."`
 }
 
 // ViewLinkInfo is a link as a list shows it: never the secret.
@@ -75,6 +90,8 @@ type ViewLinkInfo struct {
 	Label      string     `json:"label"`
 	MaxUses    int        `json:"max_uses" jsonschema_description:"Visits it allows. 0 when unlimited."`
 	Uses       int        `json:"uses" jsonschema_description:"Visits so far."`
+	ShowBanner bool       `json:"show_banner" jsonschema_description:"Whether the visitor sees a banner saying this is a read-only view."`
+	AutoOpen   bool       `json:"auto_open" jsonschema_description:"Whether the view opens without the visitor pressing Open view."`
 	CreatedBy  uint64     `json:"created_by" jsonschema_description:"Who made it: the account itself, or an admin."`
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  *time.Time `json:"expires_at" jsonschema_description:"null when it never expires."`
@@ -117,6 +134,8 @@ func ( link *ViewLink ) Info() ( info ViewLinkInfo ) {
 		Label:      link.Label,
 		MaxUses:    link.MaxUses,
 		Uses:       link.Uses,
+		ShowBanner: link.ShowBanner,
+		AutoOpen:   link.AutoOpen,
 		CreatedBy:  link.CreatedBy,
 		CreatedAt:  link.CreatedAt,
 		LastUsedAt: link.LastUsedAt,
@@ -145,6 +164,10 @@ func IssueViewLink( store *db.Store , user_id uint64 , actor_id uint64 , request
 		err = ErrBadViewLink
 		return
 	}
+	if request.AutoOpen && max_uses != 0 {
+		err = ErrViewLinkAutoOpen
+		return
+	}
 	secret := encryption.GenerateURLToken( 32 )
 	now := time.Now().UTC()
 	link := &ViewLink{
@@ -153,6 +176,8 @@ func IssueViewLink( store *db.Store , user_id uint64 , actor_id uint64 , request
 		Label:      label,
 		SecretHash: encryption.Sha256Hex( secret ),
 		MaxUses:    max_uses,
+		ShowBanner: request.ShowBanner,
+		AutoOpen:   request.AutoOpen,
 		CreatedBy:  actor_id,
 		CreatedAt:  now,
 	}
@@ -181,8 +206,9 @@ func IssueViewLink( store *db.Store , user_id uint64 , actor_id uint64 , request
 // RedeemViewLink spends one visit of a link and makes the session it grants,
 // in one transaction: two visits racing for the last use cannot both get in,
 // and a link revoked meanwhile is refused. Every failure is ErrViewLinkInvalid
-// (AUTH-5).
-func RedeemViewLink( store *db.Store , credential string , session_ttl time.Duration ) ( signed *SignIn , err error ) {
+// (AUTH-5), except auto (the page opening the link by itself) on a link
+// without AutoOpen: that is ErrViewLinkNeedsConfirm, and spends nothing.
+func RedeemViewLink( store *db.Store , credential string , session_ttl time.Duration , auto bool ) ( signed *SignIn , err error ) {
 	link_id , secret , ok := splitCredential( store , credential )
 	if ok == false {
 		err = ErrViewLinkInvalid
@@ -200,6 +226,10 @@ func RedeemViewLink( store *db.Store , credential string , session_ttl time.Dura
 		owner := &User{}
 		if tx.Get( db.BucketUsers , encryption.Uint64ToBytes( link.UserID ) , owner ) != nil || owner.Disabled() || owner.IsService() {
 			tx_err = ErrViewLinkInvalid
+			return
+		}
+		if auto && link.AutoOpen == false {
+			tx_err = ErrViewLinkNeedsConfirm
 			return
 		}
 		link.Uses++

@@ -1236,10 +1236,10 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.listTeam , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "POST" , "/api/view" , apidoc.Op{
 		Summary: "Open a view link",
-		Description: "Opens the account a view link shows, read-only, in this browser. Any session the browser held ends first. A view never asks for a two-factor code: it can change nothing.",
+		Description: "Opens the account a view link shows, read-only, in this browser. Any session the browser held ends first. A view never asks for a two-factor code: it can change nothing. With auto, a link made without auto_open answers 409 and spends nothing.",
 		Tag: "Sign-in",
 		Access: apidoc.Public,
-		Errors: []int{ 400 , 403 },
+		Errors: []int{ 400 , 403 , 409 },
 	} , handlers.redeemViewLink , sameOrigin( loginElsewhere ) )
 	apidoc.Mount( app , "GET" , "/api/webdav" , apidoc.Op{
 		Summary: "Your WebDAV folder",
