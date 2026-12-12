@@ -41,6 +41,10 @@ type Session struct {
 	// IssuedBy is the admin who reissued the login link this session came
 	// from, zero when nobody else did (see LoginToken.IssuedBy).
 	IssuedBy uint64 `json:"issued_by,omitempty"`
+	// ViewLinkID is the view link this session came from, empty for a
+	// sign-in. Such a session is the account seen read-only: its role is
+	// capped at viewer, and it ends with the link (see view_link.go).
+	ViewLinkID string `json:"view_link_id,omitempty"`
 	// ID is the record's key, filled in when a session is read. It is not
 	// stored, since the key already says it, and is no use without the secret.
 	ID string `json:"-"`
@@ -151,6 +155,7 @@ func LoadSession( store *db.Store , credential string ) ( session *Session , use
 	loaded_user , err := GetUser( store , found.UserID )
 	if err != nil || loaded_user.Disabled() { return }
 	if keyBornSessionDead( store , found ) { return }
+	if viewLinkSessionDead( store , found ) { return }
 
 	found.ID = session_id
 	session , user = found , loaded_user

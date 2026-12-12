@@ -25,6 +25,7 @@ const Trash = {
         Dom.el( "td" , { children: [ Dom.rowActions( entry.path , [
           Dom.el( "button" , {
             class: "btn btn-sm btn-outline-secondary",
+            attrs: { "data-write": "" },
             text: I18n.get( "webdav.restore_button" ),
             on: { click: async function () {
               try {
@@ -36,6 +37,7 @@ const Trash = {
           } ),
           Dom.el( "button" , {
             class: "btn btn-sm btn-outline-danger",
+            attrs: { "data-write": "" },
             text: I18n.get( "webdav.empty_button" ),
             on: { click: async function () {
               if ( !( await Dom.confirm( I18n.get( "webdav.empty_confirm" ) ) ) ) return;

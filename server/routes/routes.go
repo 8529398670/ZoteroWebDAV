@@ -17,6 +17,7 @@ import (
 
 	apidoc "zoterowebdav/server/apidoc"
 	brand "zoterowebdav/server/brand"
+	changes "zoterowebdav/server/changes"
 	config "zoterowebdav/server/config"
 	dav "zoterowebdav/server/dav"
 	db "zoterowebdav/server/db"
@@ -61,6 +62,9 @@ type Handlers struct {
 	// /api/me. Empty when the build had no such file.
 	Skill       string
 	SkillCommit string
+	// Changes tells open pages that something they show has changed (one
+	// stream per page, server/changes), set by main.go. Nil tells nobody.
+	Changes *changes.Notifier
 	// LiveReload is set by main.go when server.live_reload says open pages
 	// hear about frontend changes. Nil, the route does not exist.
 	LiveReload *livereload.Watcher
@@ -98,6 +102,10 @@ func New( manager *instances.Manager , settings *config.Holder , guard *security
 		Pins:     models.NewAttemptGuard[ models.ScopedID ]( models.AttemptMaxFailures ),
 		Codes:    models.NewAttemptGuard[ models.ScopedID ]( models.AttemptMaxFailures ),
 		Version:  version,
+	}
+	models.DAVLibraryLimit = func() ( limit int ) {
+		limit = settings.Get().WebDAV.MaxLibraries
+		return
 	}
 	return
 }
@@ -155,6 +163,7 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// confirms. See auth.go and join.go.
 	app.Get( "/login/*" , handlers.ShowLoginPage )
 	app.Get( "/i/:scope" , handlers.ShowInstanceSignIn )
+	app.Get( "/view/*" , handlers.ShowViewPage )
 	app.Get( "/join/*" , handlers.ShowJoinPage )
 	// The readable API and MCP references, for an app with no app.repo to
 	// link to (api_docs_md.go).

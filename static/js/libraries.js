@@ -101,7 +101,7 @@ const Libraries = {
       ].filter( Boolean ) } );
       body.appendChild( Dom.el( "tr" , { children: [
         name,
-        Dom.el( "td" , { children: [ Dom.editable( library.label , {
+        Dom.el( "td" , { children: [ document.documentElement.hasAttribute( "data-view-only" ) ? Dom.el( "span" , { text: library.label || "" } ) : Dom.editable( library.label , {
           label: I18n.get( "libraries.table_label" ),
           placeholder: I18n.get( "libraries.no_label" ),
           optional: true,
@@ -142,6 +142,7 @@ const Libraries = {
   deleteButton( library , picked ) {
     return Dom.el( "button" , {
       class: "btn btn-sm btn-outline-danger",
+      attrs: { "data-write": "" },
       text: I18n.get( "libraries.delete_button" ),
       on: { click: async () => {
         const question = I18n.get( "libraries.delete_confirm" ).replace( "{name}" , () => library.name );

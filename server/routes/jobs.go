@@ -69,7 +69,7 @@ type jobNamePath struct {
 
 // runJob starts a job now, ahead of its schedule. The answer is 202 because
 // only the start is waited for: a backup can outlast a request, and the screen
-// polls for how it ended.
+// hears how it ended (server/changes).
 //
 // @route("POST /api/owner/jobs/{name}/run", summary="Run a job now",
 //     tag="Owner", role=OWNER, feature="jobs", status=202, errors=(409,),

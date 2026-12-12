@@ -17,6 +17,11 @@ import (
 
 const housekeepingInterval = time.Hour
 
+// mirrorInterval is how often every mirror is brought up to date: the
+// registry's own tick, so a change reaches the other account within about a
+// minute.
+const mirrorInterval = tick
+
 // Housekeeping registers the jobs every app has. prune-logs is left out when
 // the activity log is off: logs.enabled needs a restart, so it cannot appear
 // later.
@@ -31,6 +36,7 @@ func Housekeeping( registry *Registry , manager *instances.Manager , logger *log
 		registry.Register( "prune-logs" , housekeepingInterval , pruneLogs( logger ) )
 	}
 	registry.Register( "backup" , housekeepingInterval , scheduledBackup( manager , logger , settings ) )
+	registry.Register( "mirrors" , mirrorInterval , PerScope( manager , syncMirrors ) )
 }
 
 // PerScope runs a job once for control.db and once for each active instance,
@@ -90,6 +96,9 @@ func purge( store *db.Store ) ( run Func ) {
 		tokens , tokens_err := models.PurgeExpiredLoginTokens( store )
 		note = fmt.Sprintf( "expired %d accounts, removed %d sessions, %d login links" , expired , sessions , tokens )
 		err = errors.Join( expired_err , sessions_err , tokens_err )
+		views , views_err := models.PurgeViewLinks( store )
+		note += fmt.Sprintf( ", %d view links" , views )
+		err = errors.Join( err , views_err )
 		keys , keys_err := models.PurgeDeadAPIKeys( store )
 		note += fmt.Sprintf( ", %d keys" , keys )
 		err = errors.Join( err , keys_err )
@@ -138,6 +147,18 @@ func scheduledBackup( manager *instances.Manager , logger *logs.Logger , setting
 		}
 		note = fmt.Sprintf( "wrote %s, removed %d old" , filepath.Base( made.Path ) , removed )
 		logger.System( logs.LevelInfo , "scheduled backup written" , map[string]any{ "path": made.Path , "bytes": made.Bytes , "removed": removed } )
+		return
+	}
+	return
+}
+
+// syncMirrors brings every mirror in one database up to date
+// (models.SyncAllMirrors). A mirror that fails keeps its error for the admin
+// screen and is tried again next time.
+func syncMirrors( store *db.Store ) ( run Func ) {
+	run = func() ( note string , err error ) {
+		synced , err := models.SyncAllMirrors( store )
+		note = fmt.Sprintf( "synced %d mirrors" , synced )
 		return
 	}
 	return

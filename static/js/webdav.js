@@ -76,7 +76,9 @@ const WebDAV = {
     const account = state.account;
     Dom.show( Dom.get( "webdav-claim" ) , account === null );
     Dom.show( Dom.get( "webdav-connect" ) , account !== null );
-    Dom.show( Dom.get( "webdav-passwords-card" ) , account !== null );
+    // App passwords are the account's WebDAV sign-in: a view link never
+    // sees them (the server answers 403, see security.viewLinkHidden).
+    Dom.show( Dom.get( "webdav-passwords-card" ) , account !== null && !this.me.viewing );
     // Nav.init runs after every screen's init, so this decides the sidebar too.
     Dom.show( Dom.get( "files-panel" ) , account !== null );
     Dom.show( Dom.get( "trash-panel" ) , account !== null );
@@ -93,16 +95,18 @@ const WebDAV = {
     Dom.swap( scheme , Dom.el( "option" , { text: address.scheme , attrs: { value: address.scheme } } ) );
     Dom.get( "webdav-host-path" ).value = address.host_path;
     username.value = account.name;
-    // An admin can stop you changing it: then it is only there to copy.
-    username.readOnly = account.name_locked;
-    Dom.show( Dom.get( "webdav-random-name" ) , !account.name_locked );
+    // An admin can stop you changing it: then it is only there to copy. So
+    // can being a viewer (or a view link): the name is shown, not changed.
+    const fixed = account.name_locked || document.documentElement.hasAttribute( "data-view-only" );
+    username.readOnly = fixed;
+    Dom.show( Dom.get( "webdav-random-name" ) , !fixed );
     Dom.show( Dom.get( "webdav-name-locked" ) , account.name_locked );
     Dom.show( Dom.get( "webdav-off-note" ) , !account.enabled );
     Dom.show( Dom.get( "webdav-encrypted-note" ) , state.encrypt_at_rest );
     Dom.show( Dom.get( "webdav-plain-note" ) , !state.encrypt_at_rest );
     this.showUsage( account );
     Files.init();
-    await Promise.all( [ this.refreshPasswords() , Trash.init() ] );
+    await Promise.all( [ this.me.viewing ? null : this.refreshPasswords() , Trash.init() ] );
   },
 
   // What goes in Zotero's protocol and URL boxes. webdav.public_url, when
@@ -179,7 +183,7 @@ const WebDAV = {
     event.preventDefault();
     const field = Dom.get( "webdav-username" );
     const name = field.value.trim().toLowerCase();
-    if ( this.renaming || this.state.account.name_locked || name === this.state.account.name ) return;
+    if ( this.renaming || this.state.account.name_locked || document.documentElement.hasAttribute( "data-view-only" ) || name === this.state.account.name ) return;
     this.renaming = true;
     try {
       // A No puts the name back as it was.
@@ -260,6 +264,7 @@ const WebDAV = {
     if ( !password.live ) return null;
     return Dom.el( "button" , {
       class: "btn btn-sm btn-outline-danger",
+      attrs: { "data-write": "" },
       text: I18n.get( "api_keys.revoke_button" ),
       on: { click: async function () {
         if ( !( await Dom.confirm( I18n.get( "webdav.password_revoke_confirm" ) ) ) ) return;
@@ -275,6 +280,7 @@ const WebDAV = {
   deletePasswordButton( password ) {
     return Dom.el( "button" , {
       class: "btn btn-sm btn-outline-danger",
+      attrs: { "data-write": "" },
       text: I18n.get( "api_keys.delete_button" ),
       on: { click: async function () {
         try {

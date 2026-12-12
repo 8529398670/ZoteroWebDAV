@@ -18,6 +18,7 @@ import (
 	disk "zoterowebdav/server/disk"
 	encryption "zoterowebdav/server/encryption"
 	logs "zoterowebdav/server/logs"
+	models "zoterowebdav/server/models"
 )
 
 // The methods a WebDAV client needs. Anything else is 405.
@@ -114,6 +115,14 @@ func ( server *Server ) ServeHTTP( w http.ResponseWriter , r *http.Request ) {
 	defer who.release()
 	if result == authOff {
 		http.Error( w , "WebDAV is switched off for this account" , http.StatusForbidden )
+		return
+	}
+	// A viewer may read and change nothing, here as on the web side. The
+	// role is the account's as loaded for this request (a disabled account
+	// never gets this far: LoadDAVPassword refuses it), so a demotion stops
+	// an app password made earlier at its next write.
+	if writeMethods[ r.Method ] && who.user.Role == models.RoleViewer {
+		http.Error( w , "this account may only read" , http.StatusForbidden )
 		return
 	}
 

@@ -592,6 +592,8 @@ func ( guard *Guard ) resolveSession( c fiber.Ctx ) ( actor *Actor ) {
 		guard.writeSessionCookie( c , raw , time.Until( session.ExpiresAt ) )
 	}
 	actor = &Actor{ User: user , Session: session , Role: user.Role }
+	// A view link's session is the account seen read-only (models.ViewLink).
+	if session.ViewLinkID != "" { actor.Role = models.RoleViewer }
 	return
 }
 
@@ -609,6 +611,17 @@ func ( guard *Guard ) LoadCookieSession( raw string ) ( store *db.Store , sessio
 	if open_err != nil { return }
 	session , user = models.LoadSession( opened , credential )
 	store , release = opened , give_back
+	return
+}
+
+// StillSignedIn is whether the session a stored cookie value names is still
+// good: for a stream, which middleware checks only when it connects. It does
+// not count as activity: an open page re-checking is not the person being
+// there.
+func ( guard *Guard ) StillSignedIn( raw string ) ( ok bool ) {
+	_ , session , user , _ , release := guard.LoadCookieSession( raw )
+	defer release()
+	ok = session != nil && user != nil && user.Disabled() == false
 	return
 }
 
@@ -770,11 +783,44 @@ func ViewerMayCall( method string , path string ) ( ok bool ) {
 	return
 }
 
+// Viewing is true for a session a view link made: the account seen
+// read-only by someone holding the link (models.ViewLink).
+func ( actor *Actor ) Viewing() ( result bool ) {
+	result = actor.Session != nil && actor.Session.ViewLinkID != ""
+	return
+}
+
+// viewLinkHidden is what a view link's session may not even read: the
+// account's sign-in settings. Someone looking at what Alice sees has no
+// business with her devices, keys or links.
+var viewLinkHidden = []string{
+	"/api/account/sessions", "/api/bulk/account/sessions", "/api/account/login-link", "/api/account/view-links",
+	"/api/account/two-factor", "/api/account/password", "/api/account/pin", "/api/keys", "/api/bulk/keys",
+	// The app's own: WebDAV app passwords are the account's WebDAV sign-in.
+	"/api/webdav/passwords",
+}
+
+// ViewLinkMayCall is what a view link's session may send: reads, except of
+// the account's sign-in settings, and signing out. Everything else answers
+// 403 view_only, before the viewer rule is asked (ViewOnly).
+func ViewLinkMayCall( method string , path string ) ( ok bool ) {
+	if method == fiber.MethodPost && ( path == "/api/logout" || path == "/api/view" ) {
+		ok = true
+		return
+	}
+	if method != fiber.MethodGet && method != fiber.MethodHead && method != fiber.MethodOptions { return }
+	for _ , hidden := range viewLinkHidden {
+		if path == hidden || strings.HasPrefix( path , hidden + "/" ) { return }
+	}
+	ok = true
+	return
+}
+
 // signingIn is true for the public sign-in routes. A viewer's browser posting
 // to one is not acting as the viewer, it is becoming someone (possibly
 // someone else), so the view-only rule does not apply there.
 func signingIn( path string ) ( result bool ) {
-	result = path == "/api/login" || strings.HasPrefix( path , "/api/login/" ) || strings.HasPrefix( path , "/api/join/" )
+	result = path == "/api/login" || strings.HasPrefix( path , "/api/login/" ) || strings.HasPrefix( path , "/api/join/" ) || path == "/api/view"
 	return
 }
 
@@ -786,6 +832,10 @@ func signingIn( path string ) ( result bool ) {
 func ( guard *Guard ) ViewOnly( c fiber.Ctx ) ( err error ) {
 	actor := ActorFrom( c )
 	path := c.Path()
+	if actor != nil && actor.Viewing() && ViewLinkMayCall( c.Method() , path ) == false && signingIn( path ) == false {
+		err = c.Status( fiber.StatusForbidden ).JSON( apidoc.ErrorBody( fiber.StatusForbidden , "a view link shows the account read-only, without its sign-in settings" , apidoc.CodeViewOnly ) )
+		return
+	}
 	if actor == nil || actor.Role != models.RoleViewer || path == "/mcp" || signingIn( path ) || ViewerMayCall( c.Method() , path ) {
 		err = c.Next()
 		return

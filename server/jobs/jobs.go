@@ -67,6 +67,10 @@ type job struct {
 type Registry struct {
 	// OnFailure, when set, hears the name of a job whose run failed.
 	OnFailure func( name string )
+	// OnChange, when set, hears the name of a job that has started or
+	// finished a run, once its record is saved: the Jobs screen's live
+	// updates (server/changes). It runs on the job's goroutine.
+	OnChange func( name string )
 
 	store  *db.Store
 	logger *logs.Logger
@@ -257,9 +261,16 @@ func ( registry *Registry ) begin( entry *job , started time.Time ) ( err error 
 	return
 }
 
+// changed tells OnChange, if anyone listens.
+func ( registry *Registry ) changed( name string ) {
+	if registry.OnChange != nil { registry.OnChange( name ) }
+}
+
 func ( registry *Registry ) execute( entry *job , started models.JobRecord ) {
 	defer registry.running.Done()
 	registry.save( &started )
+	registry.changed( entry.name )
+	defer registry.changed( entry.name )
 
 	note , run_err := call( entry.run )
 	finished := time.Now().UTC()

@@ -14,6 +14,12 @@ import (
 
 // meReply is GetMe's answer: who is asking, and what the page needs to know
 // before it draws anything.
+// meViewing is the view link a session came through.
+type meViewing struct {
+	LinkID string `json:"link_id"`
+	Label  string `json:"label"`
+}
+
 type meReply struct {
 	Authenticated      bool                  `json:"authenticated"`
 	ID                 uint64                `json:"id"`
@@ -23,7 +29,7 @@ type meReply struct {
 	Scope              string                `json:"scope" jsonschema_description:"c for the owner's control session, else the id of the instance this credential belongs to."`
 	Instance           *meInstance           `json:"instance,omitempty" jsonschema_description:"The instance this credential belongs to. Absent in control."`
 	Contract           int                   `json:"contract" jsonschema_description:"Which version of the portal contract this app speaks: the Portal contract section of the webserver skills' SKILL.md."`
-	Capabilities       []string              `json:"capabilities" jsonschema_description:"The optional parts of that contract this app has on now: viewer_role, account_expiry, key_minting, invite_links, key_sign_in, service_accounts, key_grants, error_codes, key_rotation, admin_sessions, owner_sign_in, user_theme, instances."`
+	Capabilities       []string              `json:"capabilities" jsonschema_description:"The optional parts of that contract this app has on now: viewer_role, account_expiry, key_minting, invite_links, key_sign_in, service_accounts, key_grants, error_codes, key_rotation, admin_sessions, owner_sign_in, user_theme, instances, instance_admin_sign_in, user_data_copy, view_links, user_data_mirror."`
 	MayMintKeys        bool                  `json:"may_mint_keys,omitempty" jsonschema_description:"API keys only: whether this key may make keys for other accounts." jsonschema_extras:"x-feature=api_keys"`
 	IsOwner            bool                  `json:"is_owner"`
 	Owner              bool                  `json:"owner" jsonschema_description:"Whether this is the owner's account: the same as is_owner, under portal contract v3's name."`
@@ -38,6 +44,7 @@ type meReply struct {
 	LogsEnabled        bool                  `json:"logs_enabled" jsonschema_extras:"x-feature=logs"`
 	LogsUIClicks       bool                  `json:"logs_ui_clicks" jsonschema_extras:"x-feature=logs"`
 	CSRFToken          string                `json:"csrf_token,omitempty" jsonschema_description:"Browser sessions only."`
+	Viewing            *meViewing            `json:"viewing,omitempty" jsonschema_description:"Only for a browser opened through a view link: this account is being shown read-only to whoever holds the link."`
 	APIKeyID           string                `json:"api_key_id,omitempty" jsonschema_description:"API keys only." jsonschema_extras:"x-feature=api_keys"`
 	APIKeyName         string                `json:"api_key_name,omitempty" jsonschema_description:"API keys only." jsonschema_extras:"x-feature=api_keys"`
 	Key                meKey                 `json:"key,omitzero" jsonschema_description:"API keys only: what this key may do." jsonschema_extras:"x-feature=api_keys"`
@@ -150,6 +157,12 @@ func ( handlers *Handlers ) getMe( c fiber.Ctx , in *apidoc.None ) ( reply *meRe
 		LogsUIClicks:       handlers.Logs.Enabled() && cfg.Logs.UIClicks,
 		Scope:              security.ScopeFrom( c ),
 	}
+	// A view shows what the person sees, not how they sign in.
+	if actor.Viewing() {
+		reply.LoginLink = nil
+		reply.Viewing = &meViewing{ LinkID: actor.Session.ViewLinkID }
+		if link , link_err := models.GetViewLink( handlers.store( c ) , actor.Session.ViewLinkID ); link_err == nil { reply.Viewing.Label = link.Label }
+	}
 	// The instance's name is the owner's label for it: only the owner sees
 	// it (spec INST-31).
 	if instance , ok := handlers.Guard.Instance( c ); ok {
@@ -200,6 +213,9 @@ func ( handlers *Handlers ) capabilities() ( result []string ) {
 	result = append( result , "user_theme" )
 	result = append( result , "instances" )
 	if keys { result = append( result , "instance_admin_sign_in" ) }
+	result = append( result , "user_data_copy" )
+	result = append( result , "view_links" )
+	result = append( result , "user_data_mirror" )
 	return
 }
 

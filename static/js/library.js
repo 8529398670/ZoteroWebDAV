@@ -288,6 +288,11 @@ const Library = {
     Dom.show( Dom.get( "library-edit-problem" ) , false );
     this.drawFields();
     this.drawCreators();
+    // A viewer (or a view link) may look, not change: every field is shown
+    // disabled, and Save and Add are data-write.
+    if ( document.documentElement.hasAttribute( "data-view-only" ) ) {
+      Dom.get( "library-edit-form" ).querySelectorAll( ".modal-body input, .modal-body select, .modal-body textarea, .modal-body button" ).forEach( ( control ) => { control.disabled = true; } );
+    }
 
     const element = Dom.get( "library-edit-modal" );
     element.addEventListener( "shown.bs.modal" , () => {

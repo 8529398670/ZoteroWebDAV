@@ -110,6 +110,7 @@ const (
 // invite link counts: each of those calls takes a PIN or mints an account.
 var signInPaths = map[string]bool{
 	"/api/login":            true,
+	"/api/view":             true,
 	"/api/login/two-factor": true,
 	"/api/join/info":        true,
 	"/api/join/match":       true,
@@ -123,7 +124,7 @@ var signInPaths = map[string]bool{
 // credential can contain a dot, which is why those are ruled out first.
 func staticAsset( method string , request_path string ) ( result bool ) {
 	if method != fiber.MethodGet && method != fiber.MethodHead { return }
-	for _ , prefix := range []string{ "/api/" , "/login/" , "/join/" , "/mcp" } {
+	for _ , prefix := range []string{ "/api/" , "/login/" , "/join/" , "/view/" , "/mcp" } {
 		if strings.HasPrefix( request_path , prefix ) { return }
 	}
 	result = path.Ext( request_path ) != ""

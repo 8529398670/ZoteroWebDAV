@@ -13,7 +13,7 @@ import (
 // invite link. Opening one is logged; the credential is not. Matched without
 // regard to case, because the router routes /LOGIN/<credential> to the same
 // page as /login/<credential>.
-var secretPathPrefixes = []string{ "/login/" , "/join/" }
+var secretPathPrefixes = []string{ "/login/" , "/join/" , "/view/" }
 
 // Query parameters whose values are never written, whatever route they are on.
 var secretQueryKeys = map[string]bool{
