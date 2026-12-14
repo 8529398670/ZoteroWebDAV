@@ -107,6 +107,10 @@ func New( manager *instances.Manager , settings *config.Holder , guard *security
 		limit = settings.Get().WebDAV.MaxLibraries
 		return
 	}
+	models.DAVEncryptAtRest = func() ( on bool ) {
+		on = settings.Get().WebDAV.EncryptAtRest
+		return
+	}
 	return
 }
 

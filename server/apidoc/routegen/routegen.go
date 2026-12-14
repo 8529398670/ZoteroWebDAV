@@ -117,6 +117,8 @@ var guardStatuses = map[string][]int{
 	requireInstanceAdmin: { 404 },
 	requireSession: { 401 , 403 },
 	requireAPIKey:  { 401 , 403 },
+	// RequirePortal answers 404 while auth.portal is off.
+	"handlers.RequirePortal": { 404 },
 	// sameOrigin( message ) refuses what is not JSON from this site's pages.
 	"sameOrigin": { 403 },
 }

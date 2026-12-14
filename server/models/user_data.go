@@ -78,6 +78,9 @@ type CopyOptions struct {
 	// FromName is the source account's display name, for the suffix.
 	FromName string
 	undo *[]func()
+	// transfer is the import running, for the files part's staged bytes
+	// (transfer_files.go); nil in a copy.
+	transfer *transferImport
 }
 
 // Undo registers fn to run when the copy is not kept: a later part failed,
@@ -197,12 +200,36 @@ func ( ids *IDMap ) GetID( part string , old uint64 ) ( new uint64 , found bool 
 // Mirror keeps the part's records in step between two accounts (mirror.go);
 // nil leaves the part out of mirrors, with NotMirrored as the reason.
 // RegisterUserDataRecords fills Mirror in.
+//
+// Export and Import carry the part to another instance (transfer.go). Export
+// writes each of user's records with out.Write, as the app keeps it; Import
+// reads them back with in.Next and makes each one a new record of user's,
+// with a new id, exactly as Copy does (the IDMap, the clash rule). Without
+// both the part is not transferred, and the reply says "not transferable
+// yet". RegisterUserDataRecords fills both in. A part with NotCopied and no
+// Copy may still have both (AUTH-87): it is then never copied or mirrored,
+// but moves with its owner -- records shared inside one instance and owned
+// by one person, such as a board.
+//
+// Left removes at the source what Export carried, when the account is
+// deleted because it moved away (AUTH-89): inside the delete's transaction,
+// before the account goes, by the rule Export used -- what the account
+// owned alone goes; what it owned and shared stays with the others, the app
+// handing its ownership to one of them; what others own stays. nil keeps
+// the plain delete's behaviour (AUTH-24) for the part. RegisterUserDataRecords
+// fills it in.
 type UserData struct {
 	Name        string
 	Copy        func( tx *db.Tx , from *User , to *User , ids *IDMap , options CopyOptions ) ( PartReport , error )
 	NotCopied   string
 	Mirror      MirrorPart
 	NotMirrored string
+	Export      func( tx *db.Tx , user *User , out *PartWriter ) error
+	Import      func( tx *db.Tx , user *User , in *PartReader , ids *IDMap , options CopyOptions ) ( PartReport , error )
+	Left        func( tx *db.Tx , user *User ) error
+	// fileBytes is the files part's alone: a bundle carries the bytes of
+	// every file ahead of every part's records (transfer_files.go).
+	fileBytes transferBytes
 }
 
 // settingsNotMirrored is why themes and shortcuts stay out of mirrors: they
@@ -218,8 +245,8 @@ var userDataParts = templateUserData()
 // feature.
 func templateUserData() ( parts []UserData ) {
 	parts = []UserData{}
-	parts = append( parts , UserData{ Name: "themes" , Copy: copyThemes , NotMirrored: settingsNotMirrored } )
-	parts = append( parts , UserData{ Name: "shortcuts" , Copy: copyShortcuts , NotMirrored: settingsNotMirrored } )
+	parts = append( parts , UserData{ Name: "themes" , Copy: copyThemes , NotMirrored: settingsNotMirrored , Export: exportThemes , Import: importThemes , Left: leftThemes } )
+	parts = append( parts , UserData{ Name: "shortcuts" , Copy: copyShortcuts , NotMirrored: settingsNotMirrored , Export: exportShortcuts , Import: importShortcuts , Left: leftShortcuts } )
 	return
 }
 
@@ -268,78 +295,123 @@ type UserDataRecords struct {
 // number, or a new random string, like the original's), the clash rule
 // (merge is suffix here: a plain record has no items to merge), and the
 // IDMap entry old id -> new id under records.Name. Every other field is
-// copied as it is. Mirrors keep the same records in step (mirror.go).
+// copied as it is. Mirrors keep the same records in step (mirror.go), and a
+// move to another instance carries them the same way (transfer.go).
 func RegisterUserDataRecords( records UserDataRecords ) ( remove func() ) {
-	remove = RegisterUserData( UserData{ Name: records.Name , Copy: records.copy , Mirror: records } )
+	remove = RegisterUserData( UserData{ Name: records.Name , Copy: records.copy , Mirror: records , Export: records.export , Import: records.importPart , Left: records.left } )
+	return
+}
+
+// left removes every record of user's in the bucket, soft-deleted ones too:
+// the account moved away and took them along (AUTH-89).
+func ( records UserDataRecords ) left( tx *db.Tx , user *User ) ( err error ) {
+	user_field , _ , _ := records.fields()
+	_ , err = tx.DeleteWhere( records.Bucket , func() any { return &map[ string ]json.RawMessage{} } , func( _ []byte , item any ) bool {
+		var owner uint64
+		json.Unmarshal( ( *item.( *map[ string ]json.RawMessage ) )[ user_field ] , &owner )
+		return owner == user.ID
+	} )
+	return
+}
+
+// fields are the owner's and the name's field, and the name's limit, with
+// the defaults filled in.
+func ( records UserDataRecords ) fields() ( user_field string , name_field string , limit int ) {
+	user_field , name_field , limit = records.UserField , records.NameField , records.NameMax
+	if user_field == "" { user_field = "user_id" }
+	if name_field == "" { name_field = "name" }
+	if limit <= 0 { limit = defaultCopyNameMax }
+	return
+}
+
+// each visits every record of the bucket that is not soft-deleted, with its
+// owner.
+func ( records UserDataRecords ) each( tx *db.Tx , visit func( record map[ string ]json.RawMessage , owner uint64 ) ) ( err error ) {
+	user_field , _ , _ := records.fields()
+	err = tx.ForEach( records.Bucket , func() any { return &map[ string ]json.RawMessage{} } , func( _ []byte , item any ) bool {
+		record := *item.( *map[ string ]json.RawMessage )
+		if deleted , has := record[ "deleted_at" ]; has && string( deleted ) != "null" { return true }
+		var owner uint64
+		json.Unmarshal( record[ user_field ] , &owner )
+		visit( record , owner )
+		return true
+	} )
+	return
+}
+
+// namesOf is the names user's records already have, as nameKey compares them.
+func ( records UserDataRecords ) namesOf( tx *db.Tx , user *User ) ( existing map[ string ]bool , err error ) {
+	_ , name_field , _ := records.fields()
+	existing = map[ string ]bool{}
+	err = records.each( tx , func( record map[ string ]json.RawMessage , owner uint64 ) {
+		if owner != user.ID { return }
+		name := ""
+		json.Unmarshal( record[ name_field ] , &name )
+		existing[ nameKey( name ) ] = true
+	} )
 	return
 }
 
 func ( records UserDataRecords ) copy( tx *db.Tx , from *User , to *User , ids *IDMap , options CopyOptions ) ( report PartReport , err error ) {
-	user_field , name_field , limit := records.UserField , records.NameField , records.NameMax
-	if user_field == "" { user_field = "user_id" }
-	if name_field == "" { name_field = "name" }
-	if limit <= 0 { limit = defaultCopyNameMax }
-	owner := func( record map[ string ]json.RawMessage ) ( id uint64 ) {
-		json.Unmarshal( record[ user_field ] , &id )
-		return
-	}
 	theirs := []map[ string ]json.RawMessage{}
-	existing := map[ string ]bool{}
-	err = tx.ForEach( records.Bucket , func() any { return &map[ string ]json.RawMessage{} } , func( _ []byte , item any ) bool {
-		record := *item.( *map[ string ]json.RawMessage )
-		if deleted , has := record[ "deleted_at" ]; has && string( deleted ) != "null" { return true }
-		switch owner( record ) {
-		case from.ID:
-			theirs = append( theirs , record )
-		case to.ID:
-			name := ""
-			json.Unmarshal( record[ name_field ] , &name )
-			existing[ nameKey( name ) ] = true
-		}
-		return true
+	err = records.each( tx , func( record map[ string ]json.RawMessage , owner uint64 ) {
+		if owner == from.ID { theirs = append( theirs , record ) }
 	} )
+	if err != nil { return }
+	existing , err := records.namesOf( tx , to )
 	if err != nil { return }
 	taken := map[ string ]bool{}
 	for name := range existing { taken[ name ] = true }
 	for _ , record := range theirs {
-		name := ""
-		json.Unmarshal( record[ name_field ] , &name )
-		if existing[ nameKey( name ) ] {
-			report.Clash( name )
-			if options.OnNameClash == ClashSkip {
-				report.Skipped++
-				continue
-			}
-			name = options.SuffixedName( name , limit , func( candidate string ) bool { return taken[ nameKey( candidate ) ] } )
-		}
-		taken[ nameKey( name ) ] = true
-		var old_id , new_id string
-		var key []byte
-		raw_id := record[ "id" ]
-		if strings.HasPrefix( string( raw_id ) , `"` ) {
-			json.Unmarshal( raw_id , &old_id )
-			new_id = encryption.GenerateURLToken( 12 )
-			key = []byte( new_id )
-			raw_id , _ = json.Marshal( new_id )
-		} else {
-			number , seq_err := tx.NextSequence( records.Bucket )
-			if seq_err != nil {
-				err = seq_err
-				return
-			}
-			old_id , new_id = string( raw_id ) , strconv.FormatUint( number , 10 )
-			key = encryption.Uint64ToBytes( number )
-			raw_id = json.RawMessage( new_id )
-		}
-		copied := map[ string ]json.RawMessage{}
-		for field , value := range record { copied[ field ] = value }
-		copied[ "id" ] = raw_id
-		copied[ user_field ] , _ = json.Marshal( to.ID )
-		copied[ name_field ] , _ = json.Marshal( name )
-		if err = tx.Put( records.Bucket , key , copied ); err != nil { return }
-		ids.Set( records.Name , old_id , new_id )
-		report.Copied++
+		if err = records.add( tx , to , record , existing , taken , ids , options , &report ); err != nil { return }
 	}
+	return
+}
+
+// add writes record, another account's, as a new record of to's: a new id of
+// the same kind as its own (the next sequence number, or a new random
+// string), to as its owner, and its name by the clash rule against existing
+// (to's own names) and taken (those, and the names added so far). Under skip
+// a clashing record is counted and left out.
+func ( records UserDataRecords ) add( tx *db.Tx , to *User , record map[ string ]json.RawMessage , existing map[ string ]bool , taken map[ string ]bool , ids *IDMap , options CopyOptions , report *PartReport ) ( err error ) {
+	user_field , name_field , limit := records.fields()
+	name := ""
+	json.Unmarshal( record[ name_field ] , &name )
+	if existing[ nameKey( name ) ] {
+		report.Clash( name )
+		if options.OnNameClash == ClashSkip {
+			report.Skipped++
+			return
+		}
+		name = options.SuffixedName( name , limit , func( candidate string ) bool { return taken[ nameKey( candidate ) ] } )
+	}
+	taken[ nameKey( name ) ] = true
+	var old_id , new_id string
+	var key []byte
+	raw_id := record[ "id" ]
+	if strings.HasPrefix( string( raw_id ) , `"` ) {
+		json.Unmarshal( raw_id , &old_id )
+		new_id = encryption.GenerateURLToken( 12 )
+		key = []byte( new_id )
+		raw_id , _ = json.Marshal( new_id )
+	} else {
+		number , seq_err := tx.NextSequence( records.Bucket )
+		if seq_err != nil {
+			err = seq_err
+			return
+		}
+		old_id , new_id = string( raw_id ) , strconv.FormatUint( number , 10 )
+		key = encryption.Uint64ToBytes( number )
+		raw_id = json.RawMessage( new_id )
+	}
+	copied := map[ string ]json.RawMessage{}
+	for field , value := range record { copied[ field ] = value }
+	copied[ "id" ] = raw_id
+	copied[ user_field ] , _ = json.Marshal( to.ID )
+	copied[ name_field ] , _ = json.Marshal( name )
+	if err = tx.Put( records.Bucket , key , copied ); err != nil { return }
+	ids.Set( records.Name , old_id , new_id )
+	report.Copied++
 	return
 }
 

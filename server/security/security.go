@@ -664,6 +664,13 @@ func ( guard *Guard ) resolveAPIKey( c fiber.Ctx ) ( actor *Actor ) {
 		give_back()
 		return
 	}
+	// A service account is ProjectPortal's. While auth.portal is off its keys
+	// are not believed; they stay, so switching it back on lets the portal in
+	// again with the same key.
+	if user.IsService() && guard.cfg().PortalEnabled == false {
+		give_back()
+		return
+	}
 	if scope == "" { scope = guard.legacyScope() }
 	// An instance the owner switched keys off for believes none (INST-32).
 	if instance , found := guard.Instances.Get( scope ); found && instance.AuthOverrides.APIKeysOff {

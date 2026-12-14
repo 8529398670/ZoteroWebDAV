@@ -3,8 +3,11 @@ package config
 import (
 	flag "flag"
 	fmt "fmt"
+	rand "math/rand/v2"
+	net "net"
 	os "os"
 	filepath "path/filepath"
+	regexp "regexp"
 	strconv "strconv"
 	strings "strings"
 )
@@ -29,6 +32,13 @@ Usage:
   set [-file path] section.key value change one setting in place, keeping
                                      every comment; a running server applies
                                      it within seconds. Lists: [a, b] or a,b
+  port [-file path] <number|random>  set the port the server and Docker use
+                                     (server.port and docker.host_port;
+                                     WebDAV gets the next one up) in
+                                     config.yaml and, in a checkout, in
+                                     defaults.yaml, config.example.yaml and
+                                     .skill-origin.yaml. random picks a free
+                                     one in 20000-39999
   shell [-file path] [-format sh|bat] server|docker|build
                                      print one section as assignments for the
                                      scripts to read: sh (quoted, for eval) or
@@ -79,6 +89,8 @@ func RunCommand( arguments []string ) ( err error ) {
 		err = commandCheck( rest )
 	case "set":
 		err = commandSet( rest )
+	case "port":
+		err = commandPort( rest )
 	case "shell":
 		err = commandShell( rest )
 	default:
@@ -427,5 +439,142 @@ func dockerWebDAVURL( file *File ) ( result string ) {
 		origin = "http://" + hostPort( file.Docker.BindAddress , file.Docker.WebDAVHostPort )
 	}
 	result = origin + file.WebDAV.Prefix + "/<name>/"
+	return
+}
+
+// The range scaffold.py picks a new project's port from; `config port random`
+// picks from the same one.
+const portRandomLow , portRandomHigh = 20000 , 39999
+
+// portLine matches the `port:`, `host_port:` and `webdav_host_port:` lines in the committed files
+// that carry the project's port.
+var portLine = regexp.MustCompile( `(?m)^([ \t]*(?:webdav_host_|host_)?port:[ \t]*)\d+([ \t]*)$` )
+
+// projectPortFiles are the committed files that carry the port, relative to
+// a checkout's root, with how many port lines each must have: server.port,
+// webdav.port, docker.host_port and docker.webdav_host_port in the defaults
+// and the example, the one port in the skill-origin record. The WebDAV
+// listener, and its published port, take the next port up (see commandPort).
+var projectPortFiles = []struct {
+	path  string
+	lines int
+}{
+	{ filepath.Join( ConfigDirName , "defaults.yaml" ) , 4 } ,
+	{ filepath.Join( ConfigDirName , ExampleFileName ) , 4 } ,
+	{ ".skill-origin.yaml" , 1 } ,
+}
+
+// portFree reports whether nothing on this machine is listening on port.
+func portFree( port int ) ( free bool ) {
+	listener , err := net.Listen( "tcp" , fmt.Sprintf( "127.0.0.1:%d" , port ) )
+	if err != nil { return }
+	listener.Close()
+	free = true
+	return
+}
+
+// commandPort sets server.port and docker.host_port together, everywhere the
+// project keeps them: config.yaml, and -- run from a checkout, which is where
+// scripts/run.sh runs it -- defaults.yaml, config.example.yaml and
+// .skill-origin.yaml, so a fresh clone and webserver-upgrade agree with it.
+func commandPort( arguments []string ) ( err error ) {
+	set := flag.NewFlagSet( "config port" , flag.ExitOnError )
+	explicit := set.String( "file" , "" , "config file to change (default: the one in use)" )
+	set.Parse( arguments )
+	if set.NArg() != 1 {
+		err = fmt.Errorf( "config port needs a port or random, e.g. config port 23456" )
+		return
+	}
+	port := 0
+	if set.Arg( 0 ) == "random" {
+		for attempt := 0; attempt < 50 && port == 0; attempt++ {
+			candidate := portRandomLow + rand.IntN( portRandomHigh - portRandomLow + 1 )
+			if portFree( candidate ) && portFree( candidate + 1 ) { port = candidate }
+		}
+		if port == 0 {
+			err = fmt.Errorf( "could not find a free port in %d-%d" , portRandomLow , portRandomHigh )
+			return
+		}
+	} else {
+		port , err = strconv.Atoi( set.Arg( 0 ) )
+		if err != nil || port < 1 || port > 65535 {
+			err = fmt.Errorf( "the port must be a number from 1 to 65535, or random" )
+			return
+		}
+		if portFree( port ) == false {
+			fmt.Printf( "note: something on this machine is already listening on %d\n" , port )
+		}
+	}
+
+	// The WebDAV listener (webdav.port, docker.webdav_host_port) takes the
+	// next port up, so it never meets the web port.
+	if port + 1 > 65535 {
+		err = fmt.Errorf( "the port must leave room for WebDAV on the next one: 1 to 65534" )
+		return
+	}
+
+	// Check every committed file before writing any, so a file that does not
+	// look as expected leaves them all as they were.
+	type rewrite struct {
+		path    string
+		content []byte
+	}
+	var rewrites []rewrite
+	for _ , file := range projectPortFiles {
+		raw , read_err := os.ReadFile( file.path )
+		if read_err != nil { continue }
+		if found := len( portLine.FindAllIndex( raw , -1 ) ); found != file.lines {
+			err = fmt.Errorf( "%s should have %d port line(s), found %d; nothing was changed" , file.path , file.lines , found )
+			return
+		}
+		// In a file with four, the second is webdav.port and the fourth
+		// docker.webdav_host_port: the next port up.
+		seen := 0
+		replaced := portLine.ReplaceAllFunc( raw , func( line []byte ) []byte {
+			seen++
+			value := port
+			if file.lines == 4 && ( seen == 2 || seen == 4 ) { value = port + 1 }
+			parts := portLine.FindSubmatch( line )
+			return []byte( fmt.Sprintf( "%s%d%s" , parts[1] , value , parts[2] ) )
+		} )
+		rewrites = append( rewrites , rewrite{ file.path , replaced } )
+	}
+
+	path := *explicit
+	exists := true
+	if path == "" {
+		path , exists = Locate()
+	}
+	if exists {
+		changes := map[string]any{}
+		for name , value := range map[string]int{ "server.port": port , "docker.host_port": port , "webdav.port": port + 1 , "docker.webdav_host_port": port + 1 } {
+			key , found , key_err := SchemaKey( name )
+			if key_err != nil { err = key_err ; return }
+			if found == false { err = &UnknownSettingError{ Key: name } ; return }
+			if changes[ name ] , err = ParseValue( key , strconv.Itoa( value ) ); err != nil { return }
+		}
+		var raw , edited []byte
+		raw , err = os.ReadFile( path )
+		if err != nil { return }
+		var unchanged []string
+		edited , unchanged , err = EditChanges( raw , changes , path , false )
+		if err != nil { return }
+		if len( unchanged ) < len( changes ) {
+			in_place := InContainer() && path == pinned.ConfigFile
+			backup := ""
+			if in_place {
+				backup = filepath.Join( pinned.AppDir , BackupFileName )
+			}
+			if err = writeConfigFile( path , edited , in_place , backup ); err != nil { return }
+		}
+		fmt.Printf( "port %d in %s\n" , port , path )
+	} else {
+		fmt.Printf( "no config.yaml yet: the next scripts/run.sh creates one with port %d\n" , port )
+	}
+	for _ , file := range rewrites {
+		if err = os.WriteFile( file.path , file.content , 0o644 ); err != nil { return }
+		fmt.Printf( "port %d in %s\n" , port , file.path )
+	}
+	fmt.Println( "Restart to use it: scripts/run.sh, or docker/run.sh for the container." )
 	return
 }

@@ -1,6 +1,7 @@
 package models
 
 import (
+	fmt "fmt"
 	time "time"
 
 	db "zoterowebdav/server/db"
@@ -114,6 +115,19 @@ func revokeAllCredentials( store *db.Store , user_id uint64 , allow_owner bool ,
 // add one, decide whether it should go with the account (delete it in this
 // transaction) or outlive it (render a missing user as "#<id>").
 func DeleteUser( store *db.Store , user_id uint64 , actor_id uint64 ) ( removed Revoked , err error ) {
+	removed , err = deleteUser( store , user_id , actor_id , false )
+	return
+}
+
+// DeleteMovedUser is DeleteUser for an account that moved to another
+// instance (AUTH-89): first, in the same transaction, every part's Left
+// removes what the move carried.
+func DeleteMovedUser( store *db.Store , user_id uint64 , actor_id uint64 ) ( removed Revoked , err error ) {
+	removed , err = deleteUser( store , user_id , actor_id , true )
+	return
+}
+
+func deleteUser( store *db.Store , user_id uint64 , actor_id uint64 , moved bool ) ( removed Revoked , err error ) {
 	err = store.Write( func( tx *db.Tx ) ( tx_err error ) {
 		target := &User{}
 		if tx_err = tx.Get( db.BucketUsers , encryption.Uint64ToBytes( user_id ) , target ); tx_err != nil { return }
@@ -125,6 +139,15 @@ func DeleteUser( store *db.Store , user_id uint64 , actor_id uint64 ) ( removed 
 		// rule every account action does.
 		if tx_err = refuseOwnerTx( tx , user_id ); tx_err != nil { return }
 		if tx_err = mayActOnTx( tx , actor_id , target ); tx_err != nil { return }
+		if moved {
+			for _ , part := range userDataParts {
+				if part.Left == nil { continue }
+				if tx_err = part.Left( tx , target ); tx_err != nil {
+					tx_err = fmt.Errorf( "removing %s of an account that moved: %w" , part.Name , tx_err )
+					return
+				}
+			}
+		}
 
 		if removed.Sessions , tx_err = destroySessionsForUser( tx , user_id ); tx_err != nil { return }
 		if removed.LoginLinks , tx_err = deleteLoginTokensForUser( tx , user_id ); tx_err != nil { return }

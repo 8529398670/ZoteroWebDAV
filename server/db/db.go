@@ -686,6 +686,26 @@ func ( store *Store ) Write( fn func( tx *Tx ) error ) ( err error ) {
 	return
 }
 
+// OnCommit runs fn once this transaction has committed, and never if it
+// rolls back: for what lives outside the database and must go only with the
+// records that point at it (a file's bytes).
+func ( tx *Tx ) OnCommit( fn func() ) {
+	tx.tx.OnCommit( fn )
+}
+
+// Read is Write for reading only: one consistent snapshot of every bucket,
+// for as long as fn runs, which holds up no writer. Put, Delete and
+// NextSequence inside it fail. A reader that stays open for long (an account
+// export streaming its files) only delays the database file growing, which
+// waits for open readers.
+func ( store *Store ) Read( fn func( tx *Tx ) error ) ( err error ) {
+	err = store.bolt.View( func( raw *bolt.Tx ) ( tx_err error ) {
+		tx_err = fn( &Tx{ store: store , tx: raw } )
+		return
+	} )
+	return
+}
+
 func ( tx *Tx ) Get( bucket string , key []byte , out any ) ( err error ) {
 	value := tx.tx.Bucket( []byte( bucket ) ).Get( key )
 	if value == nil {

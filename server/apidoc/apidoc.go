@@ -212,7 +212,7 @@ var errorMeanings = map[int]string{
 // ErrorReply is the body of every error.
 type ErrorReply struct {
 	Error     string `json:"error"`
-	Code      string `json:"code,omitempty" jsonschema:"enum=not_authenticated,enum=not_admin,enum=view_only,enum=session_only,enum=owner_required,enum=owner_protected,enum=key_minting_off,enum=service_account,enum=not_found,enum=invalid,enum=conflict,enum=rate_limited,enum=forbidden,enum=maintenance" jsonschema_description:"On a 4xx: why, for a program to branch on (error is for a person). The list is closed."`
+	Code      string `json:"code,omitempty" jsonschema:"enum=not_authenticated,enum=not_admin,enum=view_only,enum=session_only,enum=owner_required,enum=owner_protected,enum=key_minting_off,enum=service_account,enum=not_found,enum=invalid,enum=conflict,enum=rate_limited,enum=forbidden,enum=bad_bundle,enum=format_unsupported,enum=app_mismatch,enum=unknown_part,enum=too_large,enum=maintenance" jsonschema_description:"On a 4xx: why, for a program to branch on (error is for a person). The list is closed."`
 	Field     string `json:"field,omitempty" jsonschema_description:"On a 400 about one field: its name."`
 	RequestID string `json:"request_id,omitempty" jsonschema_description:"On a 5xx: the reference that finds this failure in the log."`
 }
@@ -336,9 +336,14 @@ func rawSchema( content_type string ) ( schema map[string]any ) {
 		return
 	}
 	schema = map[string]any{ "type": "string" }
-	if content_type == "application/octet-stream" { schema[ "format" ] = "binary" }
+	if binaryTypes[ content_type ] { schema[ "format" ] = "binary" }
 	return
 }
+
+// binaryTypes are the bodies and replies that are bytes rather than text: an
+// upload's piece, a download, and an account transfer bundle
+// (models/transfer.go).
+var binaryTypes = map[string]bool{ "application/octet-stream": true , "application/x-transfer+gzip": true }
 
 func ref( name string , section ...string ) ( result map[string]any ) {
 	where := "schemas"

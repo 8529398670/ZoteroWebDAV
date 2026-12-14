@@ -306,6 +306,13 @@ func run() ( err error ) {
 		// The import upload's pieces are bigger than server.body_limit_bytes;
 		// middleware.BodyLimit holds every other route to that.
 		BodyLimit:    max( cfg.BodyLimit , routes.ImportChunkBytes + 64 * 1024 ),
+		// Bodies are streamed so the import of an account transfer bundle
+		// can read one past the body limit as it arrives (spec AUTH-83).
+		// Every other route is held to the limit by middleware.BodyLimit,
+		// and multipart forms, which nothing here takes, are never parsed
+		// ahead of a handler.
+		StreamRequestBody:            true,
+		DisablePreParseMultipartForm: true,
 		// Timeouts are what stop a handful of slow or stalled connections
 		// from holding sockets open until the process runs out of them.
 		ReadTimeout:  15 * time.Second,

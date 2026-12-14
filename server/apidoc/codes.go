@@ -31,6 +31,13 @@ const (
 	CodeInstanceOffline  = "instance_offline"  // 503: the instance is being restored
 	CodeInstancePurged   = "instance_purged"   // 410: the instance was deleted for good
 	CodeTwoFactorNeeded  = "two_factor_needed" // 403: the owner must turn two-factor on first
+
+	// Moving an account to another instance (spec AUTH-80).
+	CodeBadBundle         = "bad_bundle"         // 400: the transfer bundle is not well formed
+	CodeFormatUnsupported = "format_unsupported" // 409: a bundle format newer than this build reads
+	CodeAppMismatch       = "app_mismatch"       // 409: a bundle from another app
+	CodeUnknownPart       = "unknown_part"       // 409: a bundle with a part this app has not registered
+	CodeTooLarge          = "too_large"          // 413: past transfer.max_bytes, as sent or unpacked
 )
 
 // ErrorCodes is the whole list, in the contract's order.
@@ -40,6 +47,7 @@ var ErrorCodes = []string{
 	CodeConflict , CodeRateLimited , CodeForbidden , CodeMaintenance ,
 	CodeOwnerSeat , CodeInstanceFull , CodeInstanceQuota , CodeInstanceOffline , CodeInstancePurged ,
 	CodeTwoFactorNeeded ,
+	CodeBadBundle , CodeFormatUnsupported , CodeAppMismatch , CodeUnknownPart , CodeTooLarge ,
 }
 
 // Coded is an error that says how to answer it: a refusal from below the

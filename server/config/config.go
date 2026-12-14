@@ -119,6 +119,7 @@ type File struct {
 	Backups BackupsSection `yaml:"backups"`
 	WebDAV WebDAVSection `yaml:"webdav"`
 	Instances InstancesSection `yaml:"instances"`
+	Transfer TransferSection `yaml:"transfer"`
 	Docker DockerSection `yaml:"docker"`
 	Build  BuildSection  `yaml:"build"`
 }
@@ -167,6 +168,7 @@ type AuthSection struct {
 	MultiUseLoginTokenTTLSeconds int `yaml:"multi_use_login_token_ttl_seconds"`
 	APIKeys              bool `yaml:"api_keys"`
 	APIKeyTTLSeconds     int  `yaml:"api_key_ttl_seconds"`
+	Portal               bool `yaml:"portal"`
 	TwoFactor            bool `yaml:"two_factor"`
 	InviteLinks          bool `yaml:"invite_links"`
 }
@@ -223,6 +225,10 @@ type WebDAVSection struct {
 
 
 
+
+type TransferSection struct {
+	MaxBytes int64 `yaml:"max_bytes"`
+}
 
 type DockerSection struct {
 	Image       string `yaml:"image"`
@@ -356,6 +362,10 @@ type Config struct {
 	// Turning it off stops existing keys from authenticating too -- the rows
 	// stay, so switching it back on restores them.
 	APIKeysEnabled bool
+	// PortalEnabled is auth.portal as written: whether ProjectPortal's service
+	// accounts, their keys and the portal's routes are believed. Read PortalOn,
+	// which is also off while APIKeysEnabled is.
+	PortalEnabled bool
 	// TwoFactorEnabled decides whether 2FA is offered and asked for. Off keeps
 	// the secrets, the same way.
 	TwoFactorEnabled bool
@@ -421,6 +431,9 @@ type Config struct {
 	// Instances is config.yaml's instances section, resolved; see
 	// server/instances.
 	Instances InstancesConfig
+	// Transfer is how large an account transfer bundle may be; see
+	// models/transfer.go.
+	Transfer TransferConfig
 
 	// WebDAV is the WebDAV listener's settings; see server/dav.
 	WebDAV WebDAVConfig
@@ -438,6 +451,13 @@ type Config struct {
 func ( cfg *Config ) SessionCookieName() ( name string ) {
 	name = cfg.CookieName
 	if cfg.SecureCookies { name = "__Host-" + name }
+	return
+}
+
+// PortalOn is whether ProjectPortal is let in: auth.portal, and auth.api_keys,
+// since the portal reaches the app only through a key.
+func ( cfg *Config ) PortalOn() ( result bool ) {
+	result = cfg.APIKeysEnabled && cfg.PortalEnabled
 	return
 }
 
@@ -460,6 +480,13 @@ type LogsConfig struct {
 var ErrRotationPending = errors.New( "a key rotation was cut short -- run docker/rotate-key.sh on the host to finish it" )
 
 
+
+// TransferConfig is config.yaml's transfer section, resolved.
+type TransferConfig struct {
+	// MaxBytes is the most an import reads of a bundle, both as sent and
+	// as unpacked.
+	MaxBytes int64
+}
 
 
 // InstancesConfig is config.yaml's instances section, resolved. Zero in a
@@ -874,6 +901,7 @@ func ( file *File ) Validate() ( err error ) {
 	check( logs.MaxFileMB >= 1 && logs.MaxFileMB <= logs.MaxTotalMB , "logs.max_file_mb must be positive and no more than logs.max_total_mb" )
 	check( logs.CompressAfterDays >= 0 , "logs.compress_after_days must be 0 (never) or more" )
 
+	check( file.Transfer.MaxBytes > 0 , "transfer.max_bytes must be positive" )
 	instances := file.Instances
 	check( instances.PurgeAfterDays >= 1 , "instances.purge_after_days must be at least 1, got %d" , instances.PurgeAfterDays )
 	check( instances.MaxOpen >= 1 , "instances.max_open must be at least 1, got %d" , instances.MaxOpen )
@@ -1294,6 +1322,7 @@ func build( file *File , path string , paths Paths , secret_key string ) ( cfg *
 		MultiUseLoginTokenTTL: seconds( file.Auth.MultiUseLoginTokenTTLSeconds ),
 
 		APIKeysEnabled: file.Auth.APIKeys,
+		PortalEnabled: file.Auth.Portal,
 		TwoFactorEnabled: file.Auth.TwoFactor,
 		InviteLinksEnabled: file.Auth.InviteLinks,
 		APIKeyTTL:      seconds( file.Auth.APIKeyTTLSeconds ),
@@ -1331,6 +1360,7 @@ func build( file *File , path string , paths Paths , secret_key string ) ( cfg *
 			Echo:              file.Logs.Echo,
 		},
 
+		Transfer: TransferConfig{ MaxBytes: file.Transfer.MaxBytes },
 		Instances: InstancesConfig{
 			OwnerTwoFactorRequired:   file.Instances.OwnerTwoFactorRequired,
 			PurgeAfter:               time.Duration( file.Instances.PurgeAfterDays ) * 24 * time.Hour,

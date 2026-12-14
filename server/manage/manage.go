@@ -720,6 +720,10 @@ func ( b *directBackend ) PortalConnect( name string , days int ) ( key control.
 		err = fmt.Errorf( "api keys are disabled on this server (auth.api_keys: false)" )
 		return
 	}
+	if b.cfg.PortalEnabled == false {
+		err = fmt.Errorf( "ProjectPortal is switched off on this server (auth.portal: false)" )
+		return
+	}
 	credential , created , user , err := models.ConnectPortal( b.store , 0 , name , time.Duration( days ) * 24 * time.Hour )
 	if err != nil { return }
 	key = fromKeyModel( created , user.DisplayName , credential )

@@ -5,6 +5,10 @@
 #
 #   scripts/login.sh               the owner (user 1)
 #   scripts/login.sh 3             user 3
+#   scripts/login.sh --new "Grace" a new account for Grace (a normal user)
+#                                  and its link; add --admin or --viewer
+#                                  for that role instead
+#   scripts/login.sh --list        every account: id, name, role, status
 #   scripts/login.sh 3 --uses 5    a link that works up to 5 times
 #   scripts/login.sh --uses unlimited --expires 7d
 #                                  any number of times, for 7 days
@@ -39,6 +43,10 @@ cd "$( dirname "${BASH_SOURCE[0]}" )/.."
 
 
 USER_ID=1
+USER_GIVEN=false
+NEW_NAME=""
+ROLE=user
+LIST=false
 MODE=auto
 START=true
 BACKGROUND=false
@@ -51,23 +59,52 @@ while [ $# -gt 0 ]; do
     --local)  MODE=local ;;
     --no-start) START=false ;;
     --background) BACKGROUND=true ;;
+    --list) LIST=true ;;
+    --admin) ROLE=admin ;;
+    --viewer) ROLE=viewer ;;
+    --new)
+      if [ $# -eq 0 ] || [ -z "$1" ]; then
+        echo "ERROR: --new needs the person's name, e.g. --new \"Grace\"." >&2
+        exit 1
+      fi
+      NEW_NAME="$1"
+      shift ;;
+    --new=*) NEW_NAME="${argument#*=}" ;;
     --uses|--expires)
       if [ $# -eq 0 ]; then
         echo "ERROR: ${argument} needs a value." >&2
         exit 1
       fi
-      LINK_FLAGS+=( "-${argument#--}" "$1" )
+      LINK_FLAGS+=( "$argument" "$1" )
       shift ;;
     --uses=*|--expires=*)
-      name="${argument%%=*}"
-      LINK_FLAGS+=( "-${name#--}" "${argument#*=}" ) ;;
-    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      LINK_FLAGS+=( "${argument%%=*}" "${argument#*=}" ) ;;
+    -h|--help) awk 'NR > 1 && /^#/ { sub( /^# ?/ , "" ) ; print ; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *[!0-9]*|"")
-      echo "ERROR: expected a numeric user id, --uses, --expires, --docker, --local, --no-start or --background; got '${argument}'." >&2
+      echo "ERROR: expected a numeric user id, --new, --admin, --viewer, --list, --uses, --expires, --docker, --local, --no-start or --background; got '${argument}'." >&2
       exit 1 ;;
-    *) USER_ID="$argument" ;;
+    *) USER_ID="$argument" ; USER_GIVEN=true ;;
   esac
 done
+
+# What to ask the app's manage command for: a fresh link for an account that
+# exists, a new account with its first link, or the list of accounts.
+if [ "$ROLE" != "user" ] && [ -z "$NEW_NAME" ]; then
+  echo "ERROR: --admin and --viewer go with --new \"Name\": an existing account keeps its role." >&2
+  exit 1
+fi
+if [ -n "$NEW_NAME" ] && [ "$USER_GIVEN" = "true" ]; then
+  echo "ERROR: give a user id for an existing account, or --new \"Name\" for a new one, not both." >&2
+  exit 1
+fi
+if [ "$LIST" = "true" ]; then
+  MANAGE_ARGS=( list-users )
+  START=false
+elif [ -n "$NEW_NAME" ]; then
+  MANAGE_ARGS=( create-login --name "$NEW_NAME" --role "$ROLE" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} )
+else
+  MANAGE_ARGS=( reissue-login --user-id "$USER_ID" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} )
+fi
 
 source scripts/lib.sh
 build_binary
@@ -118,24 +155,36 @@ if [ "$MODE" = "docker" ]; then
   esac
   echo "  databases ${DATA_DIR}/control.db and ${DATA_DIR}/instances/ on the host (docker.data_dir)"
   echo ""
-  if ! docker exec "$docker_container" /app/server manage reissue-login -user-id "$USER_ID" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"}; then
+  if ! docker exec "$docker_container" /app/server manage "${MANAGE_ARGS[@]}"; then
     echo "" >&2
-    echo "Accounts in the container: docker exec ${docker_container} /app/server manage list-users" >&2
+    echo "Accounts in the container: scripts/login.sh --docker --list" >&2
     exit 1
   fi
   exit 0
 fi
 
 issue_link() {
-  if ! "$BINARY" manage reissue-login -user-id "$USER_ID" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"}; then
+  if ! "$BINARY" manage "${MANAGE_ARGS[@]}"; then
     echo "" >&2
-    echo "Accounts in this database: scripts/run.sh manage list-users" >&2
+    echo "Accounts in this database: scripts/login.sh --list" >&2
     exit 1
   fi
 }
 
 if [ -n "$LOCAL_PID" ]; then
   echo "Local server (pid ${LOCAL_PID}), served at ${url}"
+  echo "  database ${database}"
+  echo ""
+  issue_link
+  exit 0
+fi
+
+if [ "$LIST" = "true" ]; then
+  if [ ! -f "$database" ]; then
+    echo "ERROR: there is no database yet at ${database}: start the server with scripts/run.sh." >&2
+    exit 1
+  fi
+  echo "No server is running for this checkout; reading its database."
   echo "  database ${database}"
   echo ""
   issue_link

@@ -28,9 +28,11 @@ import (
 //   - WebDAV passwords are credentials and are never registered: the target
 //     makes its own for the copies.
 //   - The instance's WebDAV master key (BucketDAVKeys) belongs to nobody.
+//
+// A move to another instance carries both parts too (dav_transfer.go).
 func init() {
-	RegisterUserData( UserData{ Name: "webdav_libraries" , Copy: copyDAVLibraries , NotMirrored: davLibrariesNotMirrored } )
-	RegisterUserData( UserData{ Name: "library_open" , Copy: copyLibraryOpen , NotMirrored: settingsNotMirrored } )
+	RegisterUserData( UserData{ Name: "webdav_libraries" , Copy: copyDAVLibraries , NotMirrored: davLibrariesNotMirrored , Export: exportDAVLibraries , Import: importDAVLibraries , Left: leftDAVLibraries , fileBytes: davBytes{} } )
+	RegisterUserData( UserData{ Name: "library_open" , Copy: copyLibraryOpen , NotMirrored: settingsNotMirrored , Export: exportLibraryOpen , Import: importLibraryOpen , Left: leftLibraryOpen } )
 }
 
 // copyLibraryOpen gives to from's choice, only when to has not made one.

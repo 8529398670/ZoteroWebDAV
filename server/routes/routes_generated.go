@@ -349,6 +349,25 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Admin,
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.setUserExpiry , handlers.Guard.RequireAdmin )
+	apidoc.MountStream( app , "POST" , "/api/admin/users/{user_id}/export" , apidoc.Op{
+		Summary: "Export an account's data to move it",
+		Description: "Everything the account made in the app (its themes and shortcuts, its files, and the app's own records), as one bundle for POST /api/admin/users/{user_id}/import on another instance of this app. Read from one snapshot and streamed as it is made. Sessions, API keys, login, invite and view links, webhooks, mirrors, the password, the PIN and two-factor never leave. Nothing changes here: moving is export, import, then deleting this account. The bundle holds the account's data in the clear, so whoever relays it keeps it no longer than the import takes. 409 for the owner, an owner seat or a service account; the owner rule applies.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		MCPHTTP: "a transfer bundle is a binary stream",
+		ReplyType: "application/x-transfer+gzip",
+		ReplyDescription: "The bundle: a gzip'd tar of manifest.json, files/<file id> and parts/<part>.jsonl",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.exportUserData , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/import" , apidoc.Op{
+		Summary: "Import an account's data from another instance",
+		Description: "The body is a bundle from POST /api/admin/users/{user_id}/export on another instance of this app, sent as it came; it is exempt from server.body_limit_bytes and capped at transfer.max_bytes, as sent and as unpacked (413 too_large). Every record arrives as a new one of user_id's, with a new id, in one step: all of it or none. Themes and shortcuts arrive only in an account with none of its own. 400 bad_bundle for a bundle that is not well formed; 409 format_unsupported, app_mismatch or unknown_part for one this app cannot read; 413 instance_quota when the files would pass the instance's storage. 409 for the owner, an owner seat or a service account; the owner rule applies. dry_run=true reads it all and writes nothing.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		MCPHTTP: "a transfer bundle is a binary stream",
+		BodyType: "application/x-transfer+gzip",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 , 413 },
+	} , handlers.importUserData , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "GET" , "/api/admin/users/{user_id}/keys" , apidoc.Op{
 		Summary: "An account's keys",
 		Description: "One account's keys, revoked and expired ones included, newest first. Each row says which key minted it (minted_by_key, empty when a person made it). Needs a browser session or a key with may_mint_keys; any other key gets 403 key_minting_off. Follows the owner ladder: nobody lists the owner's keys this way, and only the owner lists another admin's.",
@@ -1062,6 +1081,14 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Owner,
 		Errors: []int{ 400 , 403 , 404 , 409 , 410 },
 	} , handlers.restoreInstance , handlers.Guard.RequireOwner , handlers.Guard.RequireControl )
+	apidoc.Mount( app , "POST" , "/api/owner/instances/{iid}/users/{user_id}/move" , apidoc.Op{
+		Summary: "Move an account to another instance",
+		Description: "Moves one account of instance iid, with everything it made, into instance to_iid of this container, in one step: the export and import of an account's data, inside the server, with no size cap. Records get new ids, names clash by on_name_clash, files are sealed again under the target's keys. Without into_user_id the move creates the receiving account; unless keep_source, the source account is deleted once the move has committed. 404 for an instance or account that is not there; 400 when to_iid is iid; 503 instance_offline, 410 instance_purged or 409 for an archived instance; 409 owner_seat for an owner seat, 409 for a service account, 409 instance_full past the target's max_accounts, 409 for a username the target already has; 413 instance_quota past its storage. For the owner's session in control, or a service account's admin key in control (ProjectPortal's).",
+		Tag: "Instances",
+		Role: apidoc.Admin,
+		MCPHTTP: "For ProjectPortal's control key, which calls the HTTP API; an MCP connection works inside one instance.",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 , 410 , 413 , 503 },
+	} , handlers.moveAccount , handlers.Guard.RequireAdmin , handlers.Guard.RequireControl , handlers.Guard.RequireOwnerOrControlKey )
 	apidoc.Mount( app , "GET" , "/api/owner/jobs" , apidoc.Op{
 		Summary: "Background jobs",
 		Tag: "Owner",
@@ -1161,7 +1188,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Owner,
 		Feature: "api_keys",
 		Errors: []int{ 404 },
-	} , handlers.getPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	} , handlers.getPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner , handlers.RequirePortal )
 	apidoc.Mount( app , "POST" , "/api/owner/portal/connect" , apidoc.Op{
 		Summary: "Connect ProjectPortal",
 		Description: "Makes the service account named name (ProjectPortal when left out) if there is none, and one admin key for it, lasting days (1-365), that may make keys for other accounts and never makes sign-in links for other admins. owner_sign_in true also lets it sign you, the owner, in. Answers with the key and its credential, shown only now: paste it into ProjectPortal as this app's admin key.",
@@ -1171,7 +1198,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "api_keys",
 		Status: 201,
 		Errors: []int{ 400 , 403 , 404 , 409 },
-	} , handlers.connectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	} , handlers.connectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner , handlers.RequirePortal )
 	apidoc.Mount( app , "POST" , "/api/owner/portal/disconnect" , apidoc.Op{
 		Summary: "Disconnect ProjectPortal",
 		Description: "Revokes every key of the service account user_id, and with them every key and link those keys made. The account stays, with no way in, until Connect gives it a key again.",
@@ -1180,7 +1207,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Owner,
 		Feature: "api_keys",
 		Errors: []int{ 400 , 403 , 404 },
-	} , handlers.disconnectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	} , handlers.disconnectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner , handlers.RequirePortal )
 	apidoc.Mount( app , "POST" , "/api/owner/portal/owner-sign-in" , apidoc.Op{
 		Summary: "Let ProjectPortal sign you in",
 		Description: "on true lets the service account user_id make one-time, 15-minute login links for you, the owner, so Join and Open in ProjectPortal sign you in as yourself. on false stops it. Links it already made still work until used or expired; Disconnect voids them.",
@@ -1189,7 +1216,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Owner,
 		Feature: "api_keys",
 		Errors: []int{ 400 , 403 , 404 },
-	} , handlers.setPortalOwnerSignIn , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	} , handlers.setPortalOwnerSignIn , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner , handlers.RequirePortal )
 	apidoc.Mount( app , "GET" , "/api/owner/settings" , apidoc.Op{
 		Summary: "config.yaml, as a form",
 		Tag: "Owner",
@@ -1222,7 +1249,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "api_keys",
 		MCPHTTP: "ProjectPortal's own call: a way in as the owner is never an agent's tool.",
 		Errors: []int{ 400 , 401 , 403 , 404 },
-	} , handlers.portalOwnerLoginLink , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAPIKey , handlers.Guard.RequireAdmin )
+	} , handlers.portalOwnerLoginLink , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAPIKey , handlers.Guard.RequireAdmin , handlers.RequirePortal )
 	apidoc.Mount( app , "GET" , "/api/ready" , apidoc.Op{
 		Summary: "Can the server do real work",
 		Tag: "Monitoring",

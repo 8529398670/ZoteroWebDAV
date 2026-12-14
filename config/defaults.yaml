@@ -210,6 +210,16 @@ auth:
   # expires has to be asked for (expires_in_days: 0, or `-days 0`). [live]
   api_key_ttl_seconds: 7776000     # 90 days
 
+  # ProjectPortal: the service account the owner connects with Connect on the
+  # Account screen, so the portal manages this app through a key of its own
+  # (see "Portal contract" in the webserver skill). false hides the Connect
+  # card, makes the portal's routes answer 404 and `manage portal-connect`
+  # refuse, drops the portal's capabilities from /api/me, and stops every
+  # service account's key from being believed. The accounts and keys stay, so
+  # switching it back on reconnects the portal with nothing to paste again.
+  # Other API keys are not affected. Off whenever api_keys is off. [live]
+  portal: true
+
 
   # Two-factor sign-in with an authenticator app, which each person turns on
   # for themselves. It is asked for on every browser sign-in -- password,
@@ -359,6 +369,13 @@ webdav:
   # The largest export upload accepted on the Import / Export screen, in MB:
   # a Zotero export with "Export Files" ticked, or a Zotero data folder, zipped. [live]
   import_max_mb: 4096
+
+# Moving one account to another instance of this app (ProjectPortal's "Move to
+# another instance"): the portal exports a bundle here and imports it there.
+transfer:
+  # The largest bundle an import reads, in bytes, both as sent and unpacked.
+  # It is exempt from server.body_limit_bytes. 2147483648 is 2 GiB.
+  max_bytes: 2147483648            # [live]
 
 # [scripts] Read by docker/run.sh, which applies a change the next time it
 # runs. Edit these on the host: inside the container they are read-only.
