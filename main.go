@@ -303,6 +303,10 @@ func run() ( err error ) {
 		// An empty Server header keeps the response from advertising which
 		// framework and version is running -- free reconnaissance otherwise.
 		ServerHeader: "",
+		// Header, cookie, query and path values are copies, not windows onto
+		// the request's memory: anything kept past the request (a map key, a
+		// goroutine) would otherwise change under it with the next one.
+		Immutable:    true,
 		// The import upload's pieces are bigger than server.body_limit_bytes;
 		// middleware.BodyLimit holds every other route to that.
 		BodyLimit:    max( cfg.BodyLimit , routes.ImportChunkBytes + 64 * 1024 ),
